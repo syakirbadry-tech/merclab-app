@@ -1,0 +1,49 @@
+# Tests, A4 layout check and dependency security check. No secrets, no
+# production access: the tests use a fake database and demo data.
+name: CI
+on:
+  pull_request:
+  push:
+    branches: [main, claude/focused-rubin-8orf2o]
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+defaults:
+  run:
+    working-directory: dms
+jobs:
+  test:
+    name: Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: dms/package-lock.json }
+      - run: npm ci
+      - run: npm test
+  layout:
+    name: A4 layout
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: dms/package-lock.json }
+      - run: npm ci
+      - run: npm install --no-save playwright@1.63.0
+      - run: npx playwright install --with-deps chromium
+      - run: npm run check-layout
+      - run: LONG_TOP=1 npm run check-layout
+      - run: DRAFT=1 npm run check-layout
+  audit:
+    name: Dependency security
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm audit --audit-level=high
