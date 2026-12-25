@@ -10,6 +10,7 @@ const { docRoute, approveRoute } = require("./docs");
 const wa = require("./whatsapp");
 const ops = require("./ops");
 const notify = require("./notify");
+const fullbackup = require("./fullbackup");
 
 function createApp() {
   const app = express();
@@ -51,6 +52,7 @@ function createApp() {
 
   // AI reading costs money per call, so it has its own hourly limit.
   app.post(["/api/purchases/extract", "/api/payments/extract", "/api/expenses/extract", "/api/faults/read", "/api/assistant/ask"], auth.requireLogin, ops.aiLimit);
+  app.use("/api/backup/full", auth.requireLogin, ops.apiLimit, fullbackup.router);
   app.use("/api", auth.requireLogin, ops.apiLimit, router);
   app.get("/d/:token", ops.docLimit, docRoute);
   app.post("/d/:token/approve", ops.docLimit, (req, res, next) => (auth.tooManyFails("ap:" + (req.ip || "x")) ? res.status(429).json({ error: "Too many tries. Wait 15 minutes." }) : next()), approveRoute);

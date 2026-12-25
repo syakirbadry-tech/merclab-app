@@ -2,6 +2,7 @@
 // pages, health checks and a full data backup.
 
 const db = require("./airtable");
+const { redact } = require("./fullbackup");
 
 const startedAt = new Date().toISOString();
 const version = (process.env.RENDER_GIT_COMMIT || "").slice(0, 7) || "local";
@@ -148,11 +149,12 @@ function register(router, { wrap }) {
     res.json({ version, startedAt, database: dbOk ? "ok" : "down", databaseMs: dbMs, alerts: !!process.env.ALERT_WEBHOOK_URL, errors: errors.slice().reverse() });
   }));
 
-  // Every table as one JSON file. Keep it somewhere safe; it holds customer data.
+  // Records only, as one JSON file (no uploaded files: see fullbackup.js for
+  // those). Keep it somewhere safe; it holds customer data.
   router.get("/backup", wrap(async (req, res) => {
     const out = { madeAt: new Date().toISOString(), version, tables: {} };
     for (const t of Object.keys(db.TABLES)) {
-      out.tables[t] = (await db.list(t)).map((r) => ({ id: r.id, fields: r.fields }));
+      out.tables[t] = (await db.list(t)).map((r) => redact(t, r).record).map((r) => ({ id: r.id, fields: r.fields }));
     }
     const day = out.madeAt.slice(0, 10);
     res.setHeader("Content-Type", "application/json; charset=utf-8");

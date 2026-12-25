@@ -127,13 +127,16 @@ Airtable base **Merc Lab DMS** (`appfipyDV5e2cZtyB`): Settings, Purchases, Parts
 - **Rate limits:** API 600 requests / 5 min per address; AI reading 60 / hour.
 - **Errors:** users get a plain message or a friendly page; details go to the Render log and the error list on Settings → System & backup.
 - **Health:** `/health` (server up) and `/health?deep=1` (database too, cached 60 s), for an uptime monitor.
-- **Rollback:** code with Render → Deploys → Rollback (or revert the PR); data from Settings → Download full backup, plus Airtable's own record history and snapshots.
+- **Rollback:** code with Render → Deploys → Rollback (or revert the PR); data from Settings → Make full backup, plus Airtable's own record history and snapshots.
 
 ```bash
 npm ci && npm test && npm start
 ```
 
 Hosting: `render.yaml` in the repository root sets up a Render web service from the `dms/` folder.
+
+### Full backup from the phone
+Settings → System & backup → **Make full backup**: records, every uploaded file and document copies in one checked ZIP. See `docs/continuity/BACKUP.md`.
 
 ### Backup to this computer
 `npm run backup` saves every table as JSON plus every attached file (supplier receipts, payment slips, photos, Merc HUB files) to `E:\The Merc Lab Backups\<yyyy-mm-dd>\` (Kuala Lumpur date):

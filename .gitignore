@@ -1,0 +1,6 @@
+# Backups and secrets must never reach this public repository.
+*.zip
+merclab-*backup*.json
+.env
+.env.*
+!.env.example

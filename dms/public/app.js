@@ -4530,6 +4530,43 @@
 
   // ================= SETTINGS =================
 
+  // Full backup: the server builds the ZIP, this shows how it went. Only a
+  // checked file with nothing missing is shown as complete.
+  function fullBackup() {
+    const btn = $("#fbMake");
+    const show = (x) => {
+      const box = $("#fbOut");
+      if (!box || !btn.isConnected) return;
+      btn.disabled = x.state === "running";
+      if (x.state === "running") {
+        const p = x.progress || {};
+        box.innerHTML = `<p class="muted">Working… ${esc(p.step || "")}${p.of ? ` (${p.done} of ${p.of})` : ""}. Keep this screen open.</p>`;
+        setTimeout(check, 2000);
+        return;
+      }
+      if (x.state === "failed") return (box.innerHTML = `<p>${pill("Backup failed", "bad")} Nothing was saved. ${esc(x.error || "")}</p>`);
+      if (x.state !== "complete" && x.state !== "incomplete") return (box.innerHTML = "");
+      const t = x.totals;
+      const size = x.bytes >= 1048576 ? `${(x.bytes / 1048576).toFixed(1)} MB` : `${Math.ceil(x.bytes / 1024)} KB`;
+      box.innerHTML = `<p>${x.state === "complete" ? pill("Complete and checked", "ok") : pill(`INCOMPLETE: ${t.missing} file${t.missing === 1 ? "" : "s"} missing`, "bad")}</p>
+        <p class="muted">${t.records} records · ${t.files} files · ${t.documents} documents · ${size}</p>
+        ${x.state === "incomplete" ? `<ul>${(x.missing || []).slice(0, 10).map((m) => `<li>${esc(m.table)} · ${esc(m.filename)}: ${esc(m.error)}</li>`).join("")}</ul><p>Try again before relying on it.</p>` : ""}
+        ${t.documentsSkipped ? `<p class="muted">${t.documentsSkipped} document copies could not be made (their records are saved; see manifest.json).</p>` : ""}
+        <div class="btns"><a class="btn" href="/api/backup/full/${esc(x.id)}/download" download>${icon("download")}${x.state === "complete" ? "Download ZIP" : "Download incomplete ZIP"}</a></div>`;
+    };
+    const failed = (err) => {
+      const box = $("#fbOut");
+      if (box) box.innerHTML = `<p>${pill("Not confirmed", "warn")} ${esc(err.message)}</p>`;
+      if (btn) btn.disabled = false;
+    };
+    const check = () => btn.isConnected && api("/backup/full").then(show, failed);
+    btn.onclick = () => {
+      btn.disabled = true;
+      api("/backup/full", { method: "POST", body: {} }).then(show, failed);
+    };
+    check();
+  }
+
   function pageSettings() {
     crumbs([["Settings"]]);
     const s = state.settings;
@@ -4558,8 +4595,9 @@
         <div class="card"><h2>WhatsApp inbox</h2>${state.whatsapp?.enabled ? `<p style="margin:0">${pill("Connected", "ok")} Accepting bills from ${esc((state.whatsapp.allowed || []).join(", "))}.</p>` : `<p class="muted" style="margin:0">Not connected. <a href="#/inbox">See how to connect</a>.</p>`}</div>
         <div class="card"><h2>System &amp; backup</h2>
           <div id="sysOut"><p class="muted" style="margin:0">Checking…</p></div>
-          <div class="btns"><a class="btn alt" href="/api/backup" download>${icon("download")}Download full backup</a></div>
-          <p class="hint">One file with every record. It holds customer details, so keep it private (e.g. your own Google Drive). Make one each month.</p></div>
+          <div class="btns"><button type="button" class="btn alt" id="fbMake">${icon("download")}Make full backup</button></div>
+          <div id="fbOut" role="status" aria-live="polite"></div>
+          <p class="hint">Records, uploaded files and document copies in one ZIP. It holds customer details, so keep it private (e.g. your own iCloud Drive). <a href="/api/backup" download>Records only (JSON)</a></p></div>
         <div class="card"><h2>Opening balances</h2><div class="fgrid">
           ${f("openingCash", "Cash + bank on the opening date (RM)", "number", 'step="0.01" inputmode="decimal"')}${f("openingDate", "Opening date", "date")}
           <div class="full">${f("ownerCapital", "Owner capital put in (RM)", "number", 'step="0.01" inputmode="decimal"').replace(/^<div>|<\/div>$/g, "")}</div></div>
@@ -4597,6 +4635,7 @@
         <p class="muted" style="margin:0">Running since ${esc(dmy(x.startedAt.slice(0, 10)))}. ${recent.length ? `Last problems:` : "No server problems since then."}</p>
         ${recent.length ? `<ul style="margin:6px 0 0;padding-left:18px">${recent.map((e) => `<li>${esc(dmy(e.at.slice(0, 10)))} ${esc(e.at.slice(11, 16))} · ${esc(e.method)} ${esc(e.path)} · ${esc(e.message)}</li>`).join("")}</ul>` : ""}`;
     }).catch(() => { const box = $("#sysOut"); if (box) box.innerHTML = `<p class="muted" style="margin:0">Could not check the system.</p>`; });
+    fullBackup();
     $("#impFile").onchange = async (e) => {
       const file = e.target.files[0];
       e.target.value = "";
