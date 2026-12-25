@@ -1,17 +1,24 @@
 # Wakes the DMS (free Render plan sleeps when idle) and runs the timed alerts:
 # today's bookings and money & stock at 08:30, and 1 hour before each booking.
-# Runs every 10 minutes from 07:00 to 21:59 Kuala Lumpur time (23:00-13:59 UTC),
-# so the server is not kept awake all night.
+# Asks for every 10 minutes from 07:00 to 21:59 Kuala Lumpur time, but GitHub
+# does not guarantee it: in Nov-Dec 2026 it ran about twice a day. Do not rely
+# on this for reminders; see docs/continuity/ALERTS.md.
+# The run FAILS if the server cannot be reached or its check fails.
 name: DMS alerts wake-up
 on:
   schedule:
-    - cron: "*/10 23,0-13 * * *"
+    - cron: "3-59/10 23,0-13 * * *"
   workflow_dispatch:
 permissions: {}
+concurrency:
+  group: dms-alerts
 jobs:
   tick:
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 8
     steps:
       - name: Run the timed alerts
-        run: curl -sS --retry 3 --retry-delay 20 --max-time 90 https://merclab-dms.onrender.com/cron/tick || echo "DMS not reachable this time"
+        run: |
+          body=$(curl -sS --fail-with-body --retry 3 --retry-delay 20 --retry-all-errors --max-time 90 https://merclab-dms.onrender.com/cron/tick)
+          echo "$body"
+          echo "$body" | tail -n 1 | grep -q '"ok":true'

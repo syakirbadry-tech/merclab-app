@@ -3,6 +3,7 @@
 
 const db = require("./airtable");
 const { redact } = require("./fullbackup");
+const notify = require("./notify");
 
 const startedAt = new Date().toISOString();
 const version = (process.env.RENDER_GIT_COMMIT || "").slice(0, 7) || "local";
@@ -146,7 +147,7 @@ function register(router, { wrap }) {
       dbOk = false;
     }
     dbMs = Date.now() - t0;
-    res.json({ version, startedAt, database: dbOk ? "ok" : "down", databaseMs: dbMs, alerts: !!process.env.ALERT_WEBHOOK_URL, errors: errors.slice().reverse() });
+    res.json({ version, startedAt, database: dbOk ? "ok" : "down", databaseMs: dbMs, alerts: !!process.env.ALERT_WEBHOOK_URL, bookingChecks: { ...notify.state, monitored: !!process.env.HEARTBEAT_URL }, errors: errors.slice().reverse() });
   }));
 
   // Records only, as one JSON file (no uploaded files: see fullbackup.js for

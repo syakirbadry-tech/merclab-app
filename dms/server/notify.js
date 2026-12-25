@@ -11,10 +11,12 @@
 //   - 08:30-12:00: today's bookings; unpaid invoices 14+ days and parts to restock
 //   - 60 minutes before each booking
 // The timed ones are checked by tick(): every 5 minutes while the server is
-// awake, and by GET /cron/tick, which a GitHub Actions schedule calls so the
-// free Render server is awake at 08:30.
-// Every alert has a Key, so the same one is never sent twice.
+// awake, and by GET /cron/tick, which an outside scheduler calls so the free
+// Render server is awake. See docs/continuity/ALERTS.md.
+// Every alert has a Key saved with it, so it is not sent again. Missed booking
+// reminders are reported once. A push that fails for a passing reason is retried.
 
+const crypto = require("node:crypto");
 const webpush = require("web-push");
 const db = require("./airtable");
 const P = require("./pricing");
@@ -22,7 +24,12 @@ const P = require("./pricing");
 const KINDS = ["Approval", "WhatsApp", "Booking", "Money", "Stock", "Test"];
 const MORNING = ["08:30", "12:00"];
 const OVERDUE_DAYS = 14;
-const send = { push: (sub, payload, opts) => webpush.sendNotification(sub, payload, opts) }; // swappable for tests
+const MIN_GAP_MS = 4 * 60 * 1000; // between timed checks: each one costs database calls
+const PUSH_TRIES = 3;
+const send = {
+  push: (sub, payload, opts) => webpush.sendNotification(sub, payload, opts), // swappable for tests
+  wait: (ms) => new Promise((r) => setTimeout(r, ms)),
+};
 let deps = null; // { jobOut, partOut, loadSettings, mergeVehicles } from routes.js
 
 const sel = (v) => (v && typeof v === "object" ? v.name : v) || "";
@@ -78,6 +85,9 @@ async function pushToPhones(payload) {
     vapidDetails: { subject: process.env.PUBLIC_URL || "https://merclab-dms.onrender.com", publicKey: k.publicKey, privateKey: k.privateKey },
     TTL: 6 * 3600,
     urgency: "high",
+    // The push service replaces an undelivered message that has the same topic,
+    // so a retry does not pile up a second copy.
+    topic: crypto.createHash("sha256").update(String(payload.tag || payload.title)).digest("base64url").slice(0, 32),
   };
   const gone = [];
   let sent = 0;
@@ -88,16 +98,58 @@ async function pushToPhones(payload) {
     } catch {
       return;
     }
-    try {
-      await send.push(sub, JSON.stringify(payload), opts);
-      sent++;
-    } catch (err) {
-      if (err.statusCode === 404 || err.statusCode === 410) gone.push(d.id); // phone turned alerts off or reinstalled
-      else console.error("[notify] push:", err.statusCode || "", err.message);
+    for (let attempt = 1; attempt <= PUSH_TRIES; attempt++) {
+      try {
+        await send.push(sub, JSON.stringify(payload), opts);
+        sent++;
+        return;
+      } catch (err) {
+        if (err.statusCode === 404 || err.statusCode === 410) return void gone.push(d.id); // phone turned alerts off or reinstalled
+        const passing = !err.statusCode || err.statusCode === 429 || err.statusCode >= 500;
+        if (!passing || attempt === PUSH_TRIES) {
+          state.pushFailures++;
+          return console.error("[notify] push:", err.statusCode || "", err.message);
+        }
+        await send.wait(1000 * 2 ** (attempt - 1));
+      }
     }
   }));
   if (gone.length) await db.remove("push", gone).catch((e) => console.error("[notify] remove:", e.message));
   return sent;
+}
+
+const sentKeys = new Set(); // saves a database call for alerts already known
+const inFlight = new Map(); // two callers with one key share one delivery
+const state = { lastOkAt: null, lastTryAt: null, lastError: "", failures: 0, pushFailures: 0 };
+
+// "sent", "duplicate" or "failed". A failed one has no saved row, so the next
+// timed check tries it again.
+async function deliver({ kind, title, body = "", link = "", key = "" }) {
+  if (key && !keyOk(key)) key = "";
+  if (!key) return save({ kind, title, body, link, key });
+  if (sentKeys.has(key)) return { status: "duplicate" };
+  if (inFlight.has(key)) return inFlight.get(key).then((r) => (r.status === "sent" ? { status: "duplicate" } : r));
+  const p = save({ kind, title, body, link, key }).then((r) => {
+    if (r.status !== "failed") sentKeys.add(key);
+    return r;
+  }).finally(() => inFlight.delete(key));
+  inFlight.set(key, p);
+  return p;
+}
+
+async function save({ kind, title, body, link, key }) {
+  try {
+    if (key && (await db.findOne("notifications", "Key", key))) return { status: "duplicate" };
+    const [row] = await db.create("notifications", [{
+      Title: clip(title, 120), Body: clip(body, 500), Link: /^#\/[\w/?=&.-]*$/.test(link) ? link : "",
+      Kind: KINDS.includes(kind) ? kind : "Test", Key: key, "Created at": new Date().toISOString(),
+    }]);
+    await pushToPhones({ title: clip(title, 120), body: clip(body, 240), url: "/" + (row.fields.Link || ""), tag: key || row.id }).catch((e) => console.error("[notify] phones:", e.message));
+    return { status: "sent", row };
+  } catch (err) {
+    console.error("[notify]", err.message);
+    return { status: "failed" };
+  }
 }
 
 /**
@@ -105,20 +157,8 @@ async function pushToPhones(payload) {
  * alert must not break the thing that caused it.
  * @returns the saved row, or null (already sent, or failed)
  */
-async function notify({ kind, title, body = "", link = "", key = "" }) {
-  try {
-    if (key && !keyOk(key)) key = "";
-    if (key && (await db.findOne("notifications", "Key", key))) return null;
-    const [row] = await db.create("notifications", [{
-      Title: clip(title, 120), Body: clip(body, 500), Link: /^#\/[\w/?=&.-]*$/.test(link) ? link : "",
-      Kind: KINDS.includes(kind) ? kind : "Test", Key: key, "Created at": new Date().toISOString(),
-    }]);
-    await pushToPhones({ title: clip(title, 120), body: clip(body, 240), url: "/" + (row.fields.Link || ""), tag: key || row.id }).catch((e) => console.error("[notify] phones:", e.message));
-    return row;
-  } catch (err) {
-    console.error("[notify]", err.message);
-    return null;
-  }
+async function notify(alert) {
+  return (await deliver(alert)).row || null;
 }
 
 const notifyOut = (r) => ({ id: r.id, title: r.fields.Title || "", body: r.fields.Body || "", link: r.fields.Link || "", kind: sel(r.fields.Kind) || "Test", at: r.fields["Created at"] || r.createdTime || "", read: !!r.fields.Read });
@@ -137,7 +177,12 @@ function dueAlerts({ now = new Date(), bookings = [], jobs = [], toBuy = [] }) {
   const morning = t >= MORNING[0] && t < MORNING[1];
   const todays = bookings.filter((b) => b.date === today && b.status === "Booked");
 
-  if (morning && todays.length) {
+  // If nothing ran in the morning window, send the day's list at the next
+  // check, but only for bookings that were already there at 08:30.
+  const opening = new Date(`${today}T${MORNING[0]}:00+08:00`).getTime();
+  const catchUp = t >= MORNING[1] && todays.some((b) => b.createdAt && Date.parse(b.createdAt) < opening);
+
+  if ((morning || catchUp) && todays.length) {
     const list = todays.slice().sort((a, b) => (a.time || "99").localeCompare(b.time || "99"));
     out.push({
       kind: "Booking", key: `am-bookings-${today}`, link: "#/bookings",
@@ -150,11 +195,22 @@ function dueAlerts({ now = new Date(), bookings = [], jobs = [], toBuy = [] }) {
     const start = minutesOf(b.time);
     if (start == null) continue;
     const left = start - nowMin;
-    if (left < 0 || left > 60) continue;
+    const key = `remind-${b.id}-${today}-${b.time.replace(":", "")}`;
+    const detail = [b.customerName, b.plate, b.car, b.work].filter(Boolean).join(" · ");
+    if (left < 0) {
+      // The time has passed. Report it if the reminder was never sent, for a
+      // booking made early enough to have had one.
+      const startMs = new Date(`${today}T00:00:00+08:00`).getTime() + start * 60000;
+      if (b.createdAt && Date.parse(b.createdAt) <= startMs - 3600000) {
+        out.push({ kind: "Booking", key: `missed-${b.id}-${today}-${b.time.replace(":", "")}`, unless: key, link: "#/bookings", title: `Missed reminder: booking at ${b.time}`, body: detail });
+      }
+      continue;
+    }
+    if (left > 60) continue;
     out.push({
-      kind: "Booking", key: `remind-${b.id}-${today}-${b.time.replace(":", "")}`, link: "#/bookings",
+      kind: "Booking", key, link: "#/bookings",
       title: `Booking at ${b.time} (in ${left} min)`,
-      body: [b.customerName, b.plate, b.car, b.work].filter(Boolean).join(" · "),
+      body: detail,
     });
   }
 
@@ -173,6 +229,20 @@ function dueAlerts({ now = new Date(), bookings = [], jobs = [], toBuy = [] }) {
     }
   }
   return out;
+}
+
+// Was the alert with this key already saved? Used before reporting it missed.
+async function wasSent(key) {
+  if (sentKeys.has(key)) return true;
+  if (!(await db.findOne("notifications", "Key", key))) return false;
+  sentKeys.add(key);
+  return true;
+}
+
+// Tell an outside monitor that a check worked. Silence makes it raise an alarm.
+function heartbeat() {
+  const url = process.env.HEARTBEAT_URL;
+  if (url) fetch(url, { signal: AbortSignal.timeout(10000) }).catch(() => {});
 }
 
 let ticking = null;
@@ -204,11 +274,30 @@ async function tick(now = new Date()) {
         }
       }
       let sent = 0;
-      for (const a of dueAlerts({ now, bookings: b.map(bookingOut), jobs, toBuy })) if (await notify(a)) sent++;
+      let failed = 0;
+      const bookings = b.map((r) => ({ ...bookingOut(r), createdAt: r.createdTime }));
+      for (const { unless, ...a } of dueAlerts({ now, bookings, jobs, toBuy })) {
+        if (unless && (await wasSent(unless))) continue;
+        const r = await deliver(a);
+        if (r.status === "sent") sent++;
+        if (r.status === "failed") failed++;
+      }
+      state.lastTryAt = new Date().toISOString();
+      if (failed) {
+        state.failures++;
+        state.lastError = `${failed} alert(s) could not be saved`;
+        return { sent, error: true };
+      }
       lastTick = Date.now();
+      state.lastOkAt = state.lastTryAt;
+      state.lastError = "";
+      heartbeat();
       return { sent };
     } catch (err) {
       console.error("[notify] tick:", err.message);
+      state.lastTryAt = new Date().toISOString();
+      state.failures++;
+      state.lastError = "the check failed";
       return { sent: 0, error: true };
     } finally {
       ticking = null;
@@ -218,17 +307,19 @@ async function tick(now = new Date()) {
 }
 
 // Public GET /cron/tick. Safe to call by anyone: it only sends the owner's
-// own alerts, each at most once. At most one real run a minute.
+// own alerts. A failed check answers 503 so the caller can see it and retry.
 async function tickRoute(req, res) {
   res.setHeader("Cache-Control", "no-store");
-  if (Date.now() - lastTick < 60 * 1000) return res.json({ ok: true, skipped: true });
+  if (Date.now() - lastTick < MIN_GAP_MS) return res.json({ ok: true, skipped: true });
   const r = await tick();
-  res.json({ ok: !r.error, sent: r.sent });
+  res.status(r.error ? 503 : 200).json({ ok: !r.error, sent: r.sent });
 }
 
 function startTimer() {
   if (process.env.NODE_ENV === "test") return;
-  const t = setInterval(() => tick().catch(() => {}), 5 * 60 * 1000);
+  const t = setInterval(() => {
+    if (Date.now() - lastTick >= MIN_GAP_MS) tick().catch(() => {});
+  }, 5 * 60 * 1000);
   t.unref?.();
 }
 
@@ -278,4 +369,13 @@ function register(router, { wrap, jobOut, partOut, loadSettings, mergeVehicles }
   }));
 }
 
-module.exports = { register, notify, tick, tickRoute, startTimer, dueAlerts, keys, timeKL, send, _reset: () => { keysP = null; lastTick = 0; ticking = null; } };
+const _reset = () => {
+  keysP = null;
+  lastTick = 0;
+  ticking = null;
+  sentKeys.clear();
+  inFlight.clear();
+  Object.assign(state, { lastOkAt: null, lastTryAt: null, lastError: "", failures: 0, pushFailures: 0 });
+};
+
+module.exports = { register, notify, tick, tickRoute, startTimer, dueAlerts, keys, timeKL, send, state, _reset };

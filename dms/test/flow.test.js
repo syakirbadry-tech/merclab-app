@@ -27,7 +27,7 @@ function reset() {
   uploads.length = 0;
   store.settings.push({ id: newId(), fields: { Key: "main", "Legal name": "TNS Legacy", "Markup percent": 30, "Round to": 1, "Quote valid days": 7, "Bank account no": "1234567890", "Bank name": "Maybank", "Bank account name": "TNS Legacy" } });
 }
-db.list = async (t) => store[t].map((r) => ({ id: r.id, fields: { ...r.fields } }));
+db.list = async (t) => store[t].map((r) => ({ id: r.id, createdTime: r.createdTime, fields: { ...r.fields } }));
 db.findOne = async (t, field, value) => {
   const r = store[t].find((x) => x.fields[field] === value);
   return r ? { id: r.id, fields: { ...r.fields } } : null;
@@ -1656,4 +1656,93 @@ test("alerts: morning bookings, 1-hour reminder, unpaid invoices and stock (Kual
   assert.deepEqual(b.map((x) => x.key), ["remind-recB2-2026-11-24-1530"]);
   // Nothing owed and nothing to buy: no money alert.
   assert.ok(!dueAlerts({ now: at("2026-11-24T09:05:00"), bookings: [], jobs: [], toBuy: [] }).length);
+});
+
+// ---------- alert reliability ----------
+const bookingRow = (id, date, time, createdTime) => ({ id, createdTime, fields: { Date: date, Time: time, Status: "Booked", "Customer name": "Demo" } });
+
+test("alerts: retried push, no duplicates, failed checks reported and tried again", async () => {
+  const notify = require("../server/notify");
+  reset();
+  notify._reset();
+  const waits = [];
+  notify.send.wait = async (ms) => waits.push(ms);
+  process.env.VAPID_PUBLIC_KEY = "x";
+  process.env.VAPID_PRIVATE_KEY = "y";
+  store.push.push({ id: newId(), fields: { Kind: "Device", "Data JSON": JSON.stringify({ endpoint: "https://web.push.apple.com/a" }) } });
+  let calls = 0;
+  const topics = [];
+  notify.send.push = async (sub, payload, opts) => {
+    topics.push(opts.topic);
+    if (++calls < 3) throw Object.assign(new Error("busy"), { statusCode: 503 });
+  };
+  // Two callers at the same moment, then a third: one alert.
+  const [a, b] = await Promise.all([notify.notify({ kind: "Test", title: "T", key: "one-key" }), notify.notify({ kind: "Test", title: "T", key: "one-key" })]);
+  assert.equal([a, b].filter(Boolean).length, 1);
+  assert.equal(await notify.notify({ kind: "Test", title: "T", key: "one-key" }), null);
+  assert.equal(store.notifications.length, 1);
+  assert.deepEqual([calls, waits], [3, [1000, 2000]]);
+  assert.equal(new Set(topics).size, 1);
+  assert.ok(topics[0].length <= 32);
+  // A refused subscription is not retried.
+  calls = 0;
+  notify.send.push = async () => {
+    calls++;
+    throw Object.assign(new Error("refused"), { statusCode: 403 });
+  };
+  await notify.notify({ kind: "Test", title: "T", key: "two-key" });
+  assert.equal(calls, 1);
+  assert.equal(notify.state.pushFailures, 1);
+  delete process.env.VAPID_PUBLIC_KEY;
+  delete process.env.VAPID_PRIVATE_KEY;
+
+  // The database refuses the write: the check says so, and the next one sends.
+  store.push.length = 0;
+  const now = new Date("2026-11-24T09:05:00+08:00");
+  store.bookings.push(bookingRow("recBook0000000001", "2026-11-24", "10:00", "2026-11-20T00:00:00.000Z"));
+  const create = db.create;
+  db.create = async () => {
+    throw new Error("write refused");
+  };
+  assert.equal((await notify.tick(now)).error, true);
+  db.create = create;
+  const list = db.list;
+  db.list = async () => {
+    throw new Error("database down");
+  };
+  assert.equal((await call("GET", "/cron/tick", { noAuth: true })).status, 503);
+  db.list = list;
+  assert.equal((await notify.tick(now)).error, undefined);
+  assert.ok(store.notifications.some((r) => r.fields.Key === "remind-recBook0000000001-2026-11-24-1000"));
+  assert.ok(notify.state.lastOkAt);
+  // After a restart nothing is remembered, and nothing is sent twice.
+  const before = store.notifications.length;
+  notify._reset();
+  await notify.tick(now);
+  assert.equal(store.notifications.length, before);
+});
+
+test("alerts: a reminder that never ran is reported once; late morning list is caught up", async () => {
+  const notify = require("../server/notify");
+  reset();
+  notify._reset();
+  notify.send.push = async () => {};
+  store.bookings.push(
+    bookingRow("recBook0000000001", "2026-11-24", "10:00", "2026-11-20T00:00:00.000Z"),
+    bookingRow("recBook0000000002", "2026-11-24", "11:00", "2026-11-24T02:45:00.000Z"), // made 15 min before: no report
+  );
+  const at = new Date("2026-11-24T13:00:00+08:00");
+  await notify.tick(at);
+  notify._reset();
+  await notify.tick(at);
+  const keys = store.notifications.map((r) => r.fields.Key).sort();
+  assert.deepEqual(keys, ["am-bookings-2026-11-24", "missed-recBook0000000001-2026-11-24-1000"]);
+  // If the reminder did go out, nothing is reported.
+  reset();
+  notify._reset();
+  store.bookings.push(bookingRow("recBook0000000001", "2026-11-24", "10:00", "2026-11-20T00:00:00.000Z"));
+  await notify.tick(new Date("2026-11-24T09:30:00+08:00"));
+  notify._reset();
+  await notify.tick(at);
+  assert.ok(!store.notifications.some((r) => r.fields.Key.startsWith("missed-")));
 });

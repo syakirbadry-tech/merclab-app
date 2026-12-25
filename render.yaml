@@ -23,3 +23,7 @@ services:
       # Optional: a Slack/Discord/ntfy.sh webhook. A server error posts one line there.
       - key: ALERT_WEBHOOK_URL
         sync: false
+      # Optional: a monitor's ping address (for example healthchecks.io), called
+      # after each good booking check. See docs/continuity/ALERTS.md.
+      - key: HEARTBEAT_URL
+        sync: false
