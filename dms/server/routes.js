@@ -504,10 +504,27 @@ const detailsOf = (job, prev = {}) => ({
   plannedDate: job.plannedDate || prev.plannedDate || "",
 });
 
+// When to call the customer for the next service, as chosen on the invoice: a
+// number of months after the repair date, or an exact date. Empty = Settings.
+function nextServiceChoice(b, repairDate) {
+  if (b?.nextService !== true) return null;
+  const on = text(b.nextServiceDate, 10);
+  if (on) {
+    const d = new Date(`${on}T00:00:00Z`);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(on) || Number.isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== on) throw bad("The service follow-up date is not a valid date.");
+    if (on <= repairDate) throw bad("The service follow-up date must be after the repair date.");
+    return { on };
+  }
+  if (b.nextServiceMonths == null || b.nextServiceMonths === "") return {};
+  const months = Number(b.nextServiceMonths);
+  if (!Number.isInteger(months) || months < 1 || months > 36) throw bad("Service follow-up must be 1 to 36 months.");
+  return { months };
+}
+
 // The car's record follows the latest job. A failure here must not lose the job.
 async function syncVehicle(job, customerId, next) {
   try {
-    await V.syncFromJob(job, customerId, next ? { date: P.addMonths(next.date, next.s.serviceIntervalMonths), km: job.vehicle.mileageKm + next.s.serviceIntervalKm } : null);
+    await V.syncFromJob(job, customerId, next ? { date: next.on || P.addMonths(next.date, next.months || next.s.serviceIntervalMonths), km: job.vehicle.mileageKm + next.s.serviceIntervalKm } : null);
   } catch (err) {
     console.error("[vehicle]", err.message);
   }
@@ -549,6 +566,7 @@ router.post("/jobs", wrap(async (req, res) => {
   const asInvoice = req.body?.asInvoice === true;
   const s = await loadSettings();
   const today = P.todayKL();
+  const next = asInvoice ? nextServiceChoice(req.body, job.repairDate || today) : null;
   const customerId = await saveCustomer(req.body.customerId, job);
   const existing = await db.list("quotes", { fields: ["Quote no", "Invoice no"] });
   const details = detailsOf(job);
@@ -578,7 +596,7 @@ router.post("/jobs", wrap(async (req, res) => {
     });
   }
   const [row] = await db.create("quotes", [fields]);
-  await syncVehicle(job, customerId, asInvoice && req.body?.nextService === true ? { date: fields["Repair date"], s } : null);
+  await syncVehicle(job, customerId, next ? { ...next, date: fields["Repair date"], s } : null);
   let lowStock = [];
   if (asInvoice) {
     lowStock = await takeStock(job.groups);
@@ -596,6 +614,7 @@ router.post("/jobs/:id/invoice", wrap(async (req, res) => {
   if (cur.status === "Cancelled") throw bad("This estimate is cancelled.");
   const job = parseJob(req.body || {});
   const today = P.todayKL();
+  const next = nextServiceChoice(req.body, job.repairDate || today);
   const existing = await db.list("quotes", { fields: ["Invoice no"] });
   const details = detailsOf(job, cur.details);
   details.invoiceTime = nowTimeKL();
@@ -618,7 +637,7 @@ router.post("/jobs/:id/invoice", wrap(async (req, res) => {
   });
   if (cur.stage !== "Collected") fields.Stage = "Ready";
   const custId = await saveCustomer(cur.customerId, job);
-  await syncVehicle(job, custId, req.body?.nextService === true ? { date: fields["Repair date"], s: await loadSettings() } : null);
+  await syncVehicle(job, custId, next ? { ...next, date: fields["Repair date"], s: await loadSettings() } : null);
   const [row] = await db.update("quotes", [{ id: cur.id, fields }]);
   const lowStock = cur.stockTaken ? [] : await takeStock(job.groups);
   res.json({ job: jobOut(row), lowStock });

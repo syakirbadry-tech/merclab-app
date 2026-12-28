@@ -9,6 +9,7 @@
 //   - a client approves an estimate online           (workshop.approveRoute)
 //   - a bill or slip sent to WhatsApp has been read  (whatsapp.handleMessage)
 //   - 08:30-12:00: today's bookings; unpaid invoices 14+ days and parts to restock
+//   - 08:30-12:00: cars whose service follow-up date has come (once per car and date)
 //   - 60 minutes before each booking
 // The timed ones are checked by tick(): every 5 minutes while the server is
 // awake, and by GET /cron/tick, which a GitHub Actions schedule calls so the
@@ -19,15 +20,17 @@ const webpush = require("web-push");
 const db = require("./airtable");
 const P = require("./pricing");
 
-const KINDS = ["Approval", "WhatsApp", "Booking", "Money", "Stock", "Test"];
+const KINDS = ["Approval", "WhatsApp", "Booking", "Money", "Stock", "Service", "Test"];
 const MORNING = ["08:30", "12:00"];
 const OVERDUE_DAYS = 14;
+const SERVICE_DAYS = 14; // keep trying this long, in case the server slept through a morning
 const send = { push: (sub, payload, opts) => webpush.sendNotification(sub, payload, opts) }; // swappable for tests
 let deps = null; // { jobOut, partOut, loadSettings, mergeVehicles } from routes.js
 
 const sel = (v) => (v && typeof v === "object" ? v.name : v) || "";
 const clip = (s, n) => String(s ?? "").replace(/\s+/g, " ").trim().slice(0, n);
 const keyOk = (k) => /^[A-Za-z0-9_-]{3,80}$/.test(k);
+const dmy = (iso) => String(iso).split("-").reverse().join("/");
 const rm = (n) => "RM " + Number(n || 0).toLocaleString("en-MY", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 // "HH:MM" in Kuala Lumpur.
@@ -129,7 +132,7 @@ const notifyOut = (r) => ({ id: r.id, title: r.fields.Title || "", body: r.field
  * What the timed alerts would say right now. Pure, so it can be tested.
  * @returns [{ kind, title, body, link, key }]
  */
-function dueAlerts({ now = new Date(), bookings = [], jobs = [], toBuy = [] }) {
+function dueAlerts({ now = new Date(), bookings = [], jobs = [], toBuy = [], vehicles = [] }) {
   const today = P.todayKL(now);
   const t = timeKL(now);
   const nowMin = minutesOf(t);
@@ -159,6 +162,18 @@ function dueAlerts({ now = new Date(), bookings = [], jobs = [], toBuy = [] }) {
   }
 
   if (morning) {
+    const from = P.addDays(today, -SERVICE_DAYS);
+    for (const v of vehicles) {
+      const due = v.serviceDueDate;
+      if (!due || due > today || due < from) continue;
+      if (v.lastReminded && v.lastReminded >= P.addDays(due, -30)) continue; // already contacted for this service
+      out.push({
+        kind: "Service", key: `service-${v.key}-${due}`, link: "#/reminders",
+        title: `Call ${v.ownerName || v.plate}: service due`,
+        body: [v.plate, v.makeModel, v.ownerPhone, v.lastServiceDate ? `last service ${dmy(v.lastServiceDate)}` : ""].filter(Boolean).join(" · "),
+      });
+    }
+
     const cutoff = P.addDays(today, -OVERDUE_DAYS);
     const late = jobs.filter((j) => j.invoiceNo && j.status !== "Cancelled" && j.balance > 0.009 && (j.invoiceDate || j.date) && (j.invoiceDate || j.date) <= cutoff);
     const lines = [];
@@ -195,16 +210,17 @@ async function tick(now = new Date()) {
       ]);
       const jobs = q.map(deps.jobOut);
       let toBuy = [];
+      let vehicles = [];
       if (morning) {
         try {
-          const vehicles = deps.mergeVehicles(v, jobs, { months: s.serviceIntervalMonths, km: s.serviceIntervalKm });
+          vehicles = deps.mergeVehicles(v, jobs, { months: s.serviceIntervalMonths, km: s.serviceIntervalKm });
           toBuy = partsInsights({ jobs, parts: p.map(deps.partOut), vehicles, today: P.todayKL(now) }).toBuy;
         } catch (err) {
           console.error("[notify] stock:", err.message);
         }
       }
       let sent = 0;
-      for (const a of dueAlerts({ now, bookings: b.map(bookingOut), jobs, toBuy })) if (await notify(a)) sent++;
+      for (const a of dueAlerts({ now, bookings: b.map(bookingOut), jobs, toBuy, vehicles })) if (await notify(a)) sent++;
       lastTick = Date.now();
       return { sent };
     } catch (err) {
