@@ -15,6 +15,8 @@ const klTime = (iso) => (iso ? new Date(new Date(iso).getTime() + 8 * 3600e3).to
 function jobDoc(job, type) {
   const d = job.details || {};
   const isEstimate = type === "estimate";
+  // An invoice can have its own discount; the estimate keeps the one it had.
+  const extras = (isEstimate && job.invoiceNo && d.estimate) || d;
   return {
     type,
     number: isEstimate ? job.estimateNo : job.invoiceNo,
@@ -32,9 +34,9 @@ function jobDoc(job, type) {
     vehicle: { makeModel: job.car, regNo: job.plate, mileageKm: job.mileageKm, chassisNo: d.vehicle?.chassisNo, engineNo: d.vehicle?.engineNo, regDate: d.vehicle?.regDate },
     advisor: d.advisor || {},
     groups: isEstimate && job.estimateGroups ? job.estimateGroups : job.groups,
-    surcharge: d.surcharge || 0,
-    menus: d.menus || 0,
-    discount: d.discount || 0,
+    surcharge: extras.surcharge || 0,
+    menus: extras.menus || 0,
+    discount: extras.discount || 0,
     repairDate: isEstimate ? d.plannedDate : job.repairDate,
     dueDate: job.dueDate,
     invoiceNo: job.invoiceNo || null,
@@ -51,7 +53,11 @@ function jobDoc(job, type) {
 // after the invoice is made), and the balance owed right after THIS payment.
 function receiptDoc(payment, job, jobPayments, company) {
   const paidInvoice = !!job.invoiceNo && payment.docNo === job.invoiceNo;
-  const doc = jobDoc(job, paidInvoice ? "invoice" : "estimate");
+  const kind = paidInvoice ? "invoice" : "estimate";
+  const doc = jobDoc(job, kind);
+  // Edited after this payment? Show the document as it was when it was paid.
+  const paidVersion = payment.createdTime && (job.details?.history || []).find((h) => h.doc === kind && Date.parse(h.at) > Date.parse(payment.createdTime));
+  if (paidVersion) for (const k of ["groups", "surcharge", "menus", "discount"]) doc[k] = paidVersion[k];
   const totals = M.computeTotals(doc.groups, { surcharge: doc.surcharge, menus: doc.menus, discount: doc.discount, sst: { on: !!company.sstRegistrationNo, rate: company.serviceTaxRate }, round5: !!company.roundTo5Sen });
   const ordered = jobPayments.slice().sort((a, b) => a.receiptNo.localeCompare(b.receiptNo));
   let paidSen = 0;

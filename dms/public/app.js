@@ -13,6 +13,7 @@
   const dmy = (iso) => (iso ? iso.split("-").reverse().join("/") : "");
   const km = (n) => (n ? Number(n).toLocaleString("en-MY") + " km" : "");
   const plateKey = (p) => String(p || "").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 16);
+  const klDate = (iso) => new Date(new Date(iso).getTime() + 8 * 3600e3).toISOString().slice(0, 10);
   const todayKL = () => new Date(Date.now() + 8 * 3600e3).toISOString().slice(0, 10);
   const docNo = (j) => j.invoiceNo || j.estimateNo;
   const jobDate = (j) => j.invoiceDate || j.date || "";
@@ -525,6 +526,7 @@
       if (sec === "dashboard") return pageDashboard();
       if (sec === "jobs") {
         if (a === "new") return jobForm("new", null, q);
+        if (a && b === "edit") return jobForm("edit", state.jobs.find((j) => j.id === a));
         if (a && b === "invoice") return jobForm("invoice", state.jobs.find((j) => j.id === a));
         if (a && b === "inspection") return pageInspection(a);
         if (a) return pageJob(a);
@@ -718,9 +720,10 @@
     const v = vehicleByKey(vk);
     const cust = state.customers.find((c) => c.id === j.customerId);
     const si = STAGES.indexOf(j.stage);
+    const edits = j.details?.history || [];
     const primary = cancelled ? "" : !j.invoiceNo ? `<a class="btn" href="#/jobs/${j.id}/invoice">${icon("check")}Work done → invoice</a>` : j.balance > 0.009 ? `<a class="btn" href="#/money?pay=${j.id}">${icon("money")}Record payment</a>` : "";
     view.innerHTML = `
-      ${pageHead(`${esc(docNo(j))}`, { back: "#/jobs", sub: `${esc(j.customerName)}${j.car ? " · " + esc(j.car) : ""}`, extra: `<div class="chips">${pill(kindOf(j), "info")}${statusPill(j.status)}${j.approvedAt ? pill(`Approved online by ${j.approvedName}`, "ok") : ""}</div>`, acts: `<button type="button" class="btn alt" id="jPrint">${icon("print")}Job card</button>${docs[0] ? `<a class="btn wa" data-sent data-doc="${j.id}" href="${esc(docs[0].wa)}" target="_blank" rel="noopener">${icon("chat")}Send ${docs[0].kind.toLowerCase()}</a>` : ""}${primary}` })}
+      ${pageHead(`${esc(docNo(j))}`, { back: "#/jobs", sub: `${esc(j.customerName)}${j.car ? " · " + esc(j.car) : ""}`, extra: `<div class="chips">${pill(kindOf(j), "info")}${statusPill(j.status)}${j.approvedAt ? pill(`Approved online by ${j.approvedName}`, "ok") : ""}</div>`, acts: `<button type="button" class="btn alt" id="jPrint">${icon("print")}Job card</button>${cancelled ? "" : `<a class="btn alt" href="#/jobs/${j.id}/edit">${icon("edit")}Edit ${kindOf(j).toLowerCase()}</a>`}${docs[0] ? `<a class="btn wa" data-sent data-doc="${j.id}" href="${esc(docs[0].wa)}" target="_blank" rel="noopener">${icon("chat")}Send ${docs[0].kind.toLowerCase()}</a>` : ""}${primary}` })}
       ${cancelled ? "" : `<div class="card"><div class="stepper" id="stepper" role="group" aria-label="Job stage">${STAGES.map((s, i) => `<button type="button" data-stage="${s}" class="${i < si ? "done" : i === si ? "cur" : ""}" aria-pressed="${i === si}"><span class="b">${i <= si ? icon("check") : ""}</span>${s}</button>`).join("")}</div></div>`}
       <div class="split">
         <div>
@@ -729,6 +732,11 @@
               ${g.lines.map((l) => `<tr><td>${esc(l.description)}<div class="sm">${l.type === "part" ? `Part${l.partNo ? " · " + esc(l.partNo) : ""} · ${l.qty} × ${rm(l.unitPrice)}` : esc(l.type[0].toUpperCase() + l.type.slice(1))}</div></td><td class="num">${rm(l.amount)}</td></tr>`).join("")}
               ${g.lines.length ? "" : '<tr><td class="sm">No lines</td><td></td></tr>'}</tbody></table></div>`).join("")}
           </div>
+          ${edits.length ? `<div class="card"><div class="card-h"><h2>Changes</h2></div>${edits.slice().reverse().map((h) => `<details class="jf-more"><summary>${dmy(klDate(h.at))} · ${h.doc === "invoice" ? "Invoice" : "Estimate"} ${h.total === h.newTotal ? "details changed" : `${rm(h.total)} → ${rm(h.newTotal)}`}</summary>
+              ${h.reason ? `<p style="margin:0 0 6px"><b>Reason:</b> ${esc(h.reason)}</p>` : ""}${h.approvedAt && h.doc === "estimate" ? `<p class="muted" style="margin:0 0 6px">This version was approved online by ${esc(h.approvedName)}.</p>` : ""}
+              <p class="muted" style="margin:0 0 6px">Before this change: ${esc(h.customer.name)}${h.vehicle.regNo ? ` · ${esc(h.vehicle.regNo)}` : ""}${h.vehicle.mileageKm ? ` · ${km(h.vehicle.mileageKm)}` : ""}</p>
+              <table class="tbl"><tbody>${h.groups.flatMap((g) => g.lines).map((l) => `<tr><td>${esc(l.description)}${l.type === "part" ? `<div class="sm">${l.qty} × ${rm(l.unitPrice)}</div>` : ""}</td><td class="num">${rm(l.amount)}</td></tr>`).join("")}
+              ${h.discount ? `<tr><td>Discount</td><td class="num">-${rm(h.discount)}</td></tr>` : ""}<tr><td><b>Total</b></td><td class="num strong">${rm(h.total)}</td></tr></tbody></table></details>`).join("")}</div>` : ""}
           ${pays.length ? `<div class="card"><div class="card-h"><h2>Payments received</h2></div><div class="rows">${pays.map((p) => `<a href="#/money/receipt/${p.id}"><div class="grow"><b>${esc(p.receiptNo)}</b><span class="muted">${dmy(p.paidOn)} · ${esc(p.method)}${p.reference ? " · " + esc(p.reference) : ""}</span></div><div class="r"><b>${rm(p.amount)}</b></div></a>`).join("")}</div></div>` : ""}
         </div>
         <div>
@@ -736,6 +744,7 @@
             <div><span class="muted">${kindOf(j)} date</span><span>${dmy(jobDate(j))}</span></div>
             ${j.invoiceNo && j.estimateNo ? `<div><span class="muted">From estimate</span><span>${esc(j.estimateNo)}</span></div>` : ""}
             ${!j.invoiceNo && j.validUntil ? `<div><span class="muted">Valid until</span><span>${dmy(j.validUntil)}</span></div>` : ""}
+            ${j.details?.discount ? `<div><span class="muted">Discount</span><span>-${rm(j.details.discount)}</span></div>` : ""}
             <div class="big"><span>Total</span><span>${rm(j.total)}</span></div>
             ${j.credited ? `<div><span class="muted">Credit notes</span><span>-${rm(j.credited)}</span></div>` : ""}
             <div><span class="muted">Paid</span><span>${rm(j.paid)}</span></div>
@@ -921,7 +930,11 @@
   }
 
   function jobForm(mode, job, q) {
-    if (mode === "invoice" && !job) return (location.hash = "#/jobs");
+    if (mode !== "new" && !job) return (location.hash = "#/jobs");
+    if (mode === "edit" && job.status === "Cancelled") return (location.hash = `#/jobs/${job.id}`);
+    const edit = mode === "edit";
+    const kind = edit ? kindOf(job).toLowerCase() : "";
+    const invFields = mode === "invoice" || kind === "invoice";
     // Prefill from a car or a customer (links on their pages).
     let pre = job;
     if (!pre && q) {
@@ -937,15 +950,17 @@
       }
     }
     const svcKey = mode === "new" && !job && q?.get("svc") === "1" && pre?.plate ? plateKey(pre.plate) : "";
-    crumbs(mode === "invoice" ? [["Jobs", "#/jobs"], [job.estimateNo, `#/jobs/${job.id}`], ["Make invoice"]] : [["Jobs", "#/jobs"], [svcKey ? "Service quotation" : "New estimate"]]);
+    crumbs(edit ? [["Jobs", "#/jobs"], [docNo(job), `#/jobs/${job.id}`], ["Edit"]] : mode === "invoice" ? [["Jobs", "#/jobs"], [job.estimateNo, `#/jobs/${job.id}`], ["Make invoice"]] : [["Jobs", "#/jobs"], [svcKey ? "Service quotation" : "New estimate"]]);
     const d = pre?.details || {};
     const adv = d.advisor || LS.get("advisor") || {};
     const groups = pre?.groups?.length ? pre.groups : [{ request: "", lines: [] }];
     const parts = state.parts;
     const v = (x) => esc(x ?? "");
     view.innerHTML = `
-      ${pageHead(mode === "invoice" ? `Make invoice from ${esc(job.estimateNo)}` : svcKey ? `Service quotation ${plateTag(pre.plate)}` : "New estimate", { back: job ? `#/jobs/${job.id}` : svcKey ? `#/vehicles/${svcKey}` : "#/jobs", sub: mode === "invoice" ? "Change the lines to what was actually done." : svcKey ? "Worked out from this car's past invoices. Check it, then save it as an estimate." : "Customer, car and the work to do." })}
+      ${pageHead(edit ? `Edit ${esc(docNo(job))}` : mode === "invoice" ? `Make invoice from ${esc(job.estimateNo)}` : svcKey ? `Service quotation ${plateTag(pre.plate)}` : "New estimate", { back: job ? `#/jobs/${job.id}` : svcKey ? `#/vehicles/${svcKey}` : "#/jobs", sub: edit ? `Same number and same customer link. The version before this change is kept.` : mode === "invoice" ? "Change the lines to what was actually done." : svcKey ? "Worked out from this car's past invoices. Check it, then save it as an estimate." : "Customer, car and the work to do." })}
       <form id="jForm" autocomplete="off" novalidate>
+        ${edit && kind === "estimate" && job.approvedAt ? `<div class="notice warn">${icon("alert")}<div>${esc(job.approvedName)} already approved this estimate. If you change the work or the price, the customer needs to approve it again.</div></div>` : ""}
+        ${edit && job.paid > 0 ? `<div class="notice">${icon("alert")}<div>${rm(job.paid)} is already paid, so the total cannot go below that.${kind === "invoice" ? " To give money back, use Credit note on the job page." : ""}</div></div>` : ""}
         ${mode === "new" && !pre ? `<div class="card finder" id="finder"><h2>Find the customer or car</h2>
           <p class="muted" style="margin:-4px 0 10px">Type a plate, name or phone. Pick the result to fill everything in.</p>
           <div class="search">${icon("search")}<input id="findQ" type="search" placeholder="Plate, name or phone" aria-label="Find customer or car" autocomplete="off" enterkeyhint="search"></div>
@@ -983,11 +998,12 @@
             ${state.packages.some((x) => x.active) ? `<select id="pkgPick" aria-label="Add a package" style="min-height:34px;padding:5px 10px;font-size:14px;width:auto"><option value="">+ Add package…</option>${state.packages.filter((x) => x.active).map((x) => `<option value="${x.id}">${esc(x.name)} · ${rm(lineTotal(packageLines(x)))}</option>`).join("")}</select>` : ""}
             <button type="button" class="btn alt sm" id="addGroup">${icon("plus")}Customer request</button></div></div>
           <div id="groups">${groups.map(groupHtml).join("")}</div>
-          <div class="fgrid" style="margin-top:16px"><div><label for="discount">Discount</label><div class="input-w jf-rm"><span class="unit">RM</span><input id="discount" name="discount" class="num" type="number" step="0.01" min="0" inputmode="decimal" placeholder="0.00" value="${v(d.discount || "")}"></div></div></div>
+          <div class="fgrid" style="margin-top:16px"><div><label for="discount">Discount</label><div class="input-w jf-rm"><span class="unit">RM</span><input id="discount" name="discount" class="num" type="number" step="0.01" min="0" inputmode="decimal" placeholder="0.00" value="${v(d.discount || "")}"></div></div>
+            ${kind === "invoice" ? `<div><label for="reason" class="req">Reason for the change</label><input id="reason" name="reason" maxlength="300" placeholder="e.g. Discount for regular customer"></div>` : ""}</div>
           <details class="jf-more" style="margin-top:12px"><summary>More details: invoice to, served by, reference numbers, dates</summary>
             <div class="fgrid" style="margin-top:8px">
-              ${mode === "invoice"
-                ? `<div><label for="repairDate">Repair date</label><input id="repairDate" name="repairDate" type="date" value="${todayKL()}"></div><div><label for="dueDate">Payment due</label><input id="dueDate" name="dueDate" type="date" value="${todayKL()}"></div>`
+              ${invFields
+                ? `<div><label for="repairDate">Repair date</label><input id="repairDate" name="repairDate" type="date" value="${edit ? v(job.repairDate) : todayKL()}"></div><div><label for="dueDate">Payment due</label><input id="dueDate" name="dueDate" type="date" value="${edit ? v(job.dueDate) : todayKL()}"></div>`
                 : `<div class="full"><label for="plannedDate">Planned repair date</label><input id="plannedDate" name="plannedDate" type="date" value="${v(d.plannedDate)}"></div>`}
               <div><label for="itName">Invoice to</label><input id="itName" name="itName" value="${v(d.invoiceTo?.name || "Service Retail Cash Sales")}"></div>
               <div><label for="itAddress">Invoice to address</label><textarea id="itAddress" name="itAddress" rows="1">${v((d.invoiceTo?.address || []).join("\n"))}</textarea></div>
@@ -1009,17 +1025,21 @@
               <div class="big"><span class="lbl">Grand total</span><span id="tGrand">RM 0.00</span></div>
             </div>
             <div class="jf-btns">
-            ${mode === "invoice"
+            ${edit
+              ? `<button class="btn lg block jf-main-btn" type="submit" data-as="edit">${icon("check")}Save changes</button><a class="btn alt block" href="#/jobs/${job.id}">Cancel</a>`
+              : mode === "invoice"
               ? `<button class="btn lg block jf-main-btn" type="submit" data-as="invoice">${icon("check")}Make invoice</button>`
               : `<button class="btn lg block jf-main-btn" type="submit" data-as="estimate">${icon("check")}Save estimate</button><button class="btn alt block" type="submit" data-as="invoice" title="Walk-in: the work is already done">Save as invoice</button>`}
             </div>
-            <label class="jf-chk"><input type="checkbox" id="nextSvc" ${groups.some((g) => /SERVICE/i.test(g.request || "")) ? "checked" : ""}><span>Set next service reminder${mode === "new" ? " (if saved as invoice)" : ""}</span></label>
+            <label class="jf-chk"${edit ? " hidden" : ""}><input type="checkbox" id="nextSvc" ${groups.some((g) => /SERVICE/i.test(g.request || "")) ? "checked" : ""}><span>Set next service reminder${mode === "new" ? " (if saved as invoice)" : ""}</span></label>
           </div>
         </aside>
         </div>
         <div class="jf-bar" role="group" aria-label="Total and save">
           <div class="jf-bar-t"><span>Grand total</span><b id="tGrandBar">RM 0.00</b></div>
-          ${mode === "invoice"
+          ${edit
+            ? `<button class="btn" type="submit" data-as="edit">${icon("check")}Save changes</button>`
+            : mode === "invoice"
             ? `<button class="btn" type="submit" data-as="invoice">${icon("check")}Make invoice</button>`
             : `<button class="btn" type="submit" data-as="estimate">${icon("check")}Save estimate</button>`}
         </div>
@@ -1203,13 +1223,17 @@
       const name = form.cName.value.trim();
       if (!name) { toast("Customer name is needed."); return form.cName.focus(); }
       if (!(Number(form.mileageKm.value) > 0)) { toast("Mileage (km) is needed."); return form.mileageKm.focus(); }
+      if (form.reason && !form.reason.value.trim()) { toast("Write the reason for the change."); return form.reason.focus(); }
       const cust = state.customers.find((x) => x.name.toLowerCase() === name.toLowerCase());
+      // Editing: picking another saved customer moves the job to them.
+      const moved = edit && cust && name.toLowerCase() !== job.customerName.toLowerCase() ? cust.id : "";
       const advisor = { name: form.advName.value.trim(), operatorId: form.advId.value.trim() };
       LS.set("advisor", advisor);
       const body = {
         asInvoice: as === "invoice" && mode === "new",
         nextService: $("#nextSvc").checked,
-        customerId: job?.customerId || pre?.customerId || pickedId || (cust ? cust.id : ""),
+        ...(edit ? { docNo: docNo(job), rev: job.details?.rev || 0, reason: form.reason?.value || "" } : {}),
+        customerId: moved || job?.customerId || pre?.customerId || pickedId || (cust ? cust.id : ""),
         customer: { name, phone: form.cPhone.value, address: form.cAddress.value },
         vehicle: { makeModel: form.makeModel.value, regNo: form.regNo.value, mileageKm: form.mileageKm.value, chassisNo: form.chassisNo.value, engineNo: form.engineNo.value, regDate: form.regDate.value },
         invoiceTo: { name: form.itName.value, address: form.itAddress.value },
@@ -1227,13 +1251,15 @@
       const btn = e.submitter;
       busy(btn, true, "Saving…");
       try {
-        const out = mode === "invoice"
+        const out = edit
+          ? await api(`/jobs/${job.id}`, { method: "PUT", body })
+          : mode === "invoice"
           ? await api(`/jobs/${job.id}/invoice`, { method: "POST", body })
           : await api("/jobs", { method: "POST", body });
         const bkId = q && q.get("booking");
         if (bkId) await api(`/bookings/${bkId}`, { method: "PATCH", body: { jobId: out.job.id, status: "Arrived" } }).catch(() => {});
         await refresh("jobs", "customers", "parts", "vehicles", "bookings");
-        toast(`${docNo(out.job)} saved`);
+        toast(out.changed === false ? "Nothing was changed" : `${docNo(out.job)} saved${out.reapprove ? ". Send it again: the customer needs to approve the new version" : ""}`);
         if (out.lowStock?.length) setTimeout(() => toast(`Stock went below 0 for: ${out.lowStock.join(", ")}`), 1800);
         location.hash = `#/jobs/${out.job.id}`;
       } catch (err) {

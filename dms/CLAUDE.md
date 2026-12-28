@@ -16,7 +16,7 @@ The design handover is in `merclab-handover/`. Its PNG screenshots are not kept 
 6. **PWA:** respect `env(safe-area-inset-*)` at the top bar, the bottom bar and the action bar.
 7. **Fonts are self-hosted:** Inter (UI), Source Serif 4 (titles), Arimo (logo, plates, A4). Do not load Google Fonts in production.
 8. **The WhatsApp button stays WhatsApp green** with its glyph.
-9. **Finance (phase 7+):** nothing financial is ever deleted. Issued documents are locked and fixed only with CN / DN / RN notes. Every journal balances. Number series have no gaps.
+9. **Finance (phase 7+):** nothing financial is ever deleted. An issued invoice may be edited by the owner (asked for on 28 Dec 2026), but only with a reason and with the earlier version kept in the job's history; money given back always goes through a credit note. Receipts and CN / DN / RN notes stay locked. Every journal balances. Number series have no gaps.
 10. **AI agent (phase 8+):** it drafts and the owner approves. The agent's tools are read-only plus `propose`. It never moves money.
 
 ## Design source of truth

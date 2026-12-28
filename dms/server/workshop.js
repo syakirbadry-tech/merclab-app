@@ -289,7 +289,7 @@ function approvalPanel(job, token) {
 <form id="apf"><input id="apn" placeholder="Your name" aria-label="Your name" required minlength="2" maxlength="80" autocomplete="name"><button>Approve estimate</button></form>
 <small>By approving, you ask us to do the work listed. ${insp}</small></div>
 <script>(function(){var f=document.getElementById("apf");f.onsubmit=function(e){e.preventDefault();var b=f.querySelector("button");b.disabled=true;b.textContent="Sending…";
-fetch(location.pathname+"/approve",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({name:document.getElementById("apn").value})}).then(function(r){return r.json().then(function(d){return{ok:r.ok,d:d}})})
+fetch(location.pathname+"/approve",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({name:document.getElementById("apn").value,rev:${Number(job.details?.rev) || 0}})}).then(function(r){return r.json().then(function(d){return{ok:r.ok,d:d}})})
 .then(function(x){if(!x.ok)throw new Error(x.d.error||"Please try again.");document.getElementById("ap").innerHTML='<div class="ok">Approved. Thank you, we will start the work.</div>'})
 .catch(function(err){b.disabled=false;b.textContent="Approve estimate";alert(err.message)})}})();</script>`;
 }
@@ -319,6 +319,9 @@ async function approveRoute(req, res, { jobOut }) {
     const j = jobOut(row);
     if (j.status === "Cancelled") return res.status(400).json({ error: "This estimate was cancelled. Please contact the workshop." });
     if (j.invoiceNo || j.approvedAt) return res.json({ ok: true, already: true });
+    // The page the customer read must be the estimate as it is now.
+    const rev = j.details?.rev || 0;
+    if ((Number(req.body?.rev) || 0) !== rev) return res.status(409).json({ error: "This estimate was just updated. Please open the link again to see the new version." });
     const name = text(req.body?.name, 80);
     if (name.length < 2) return res.status(400).json({ error: "Please type your name." });
     const fields = { "Approved at": new Date().toISOString(), "Approved name": name };
@@ -326,7 +329,7 @@ async function approveRoute(req, res, { jobOut }) {
     await db.update("quotes", [{ id: j.id, fields }]);
     res.json({ ok: true });
     notify({
-      kind: "Approval", key: `approved-${j.id}`, link: `#/jobs/${j.id}`,
+      kind: "Approval", key: `approved-${j.id}${rev ? `-${rev}` : ""}`, link: `#/jobs/${j.id}`,
       title: `Estimate approved ✓ ${j.estimateNo || ""}`.trim(),
       body: [`${name} approved`, j.total ? `RM ${M.fmt(Math.round(j.total * 100))}` : "", [j.plate, String(j.car || "").replace(/^Mercedes-Benz\s+/i, "")].filter(Boolean).join(" ")].filter(Boolean).join(" · "),
     });

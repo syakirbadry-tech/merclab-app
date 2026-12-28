@@ -16,6 +16,7 @@ A dark menu on the left (on a phone: the Menu button and the bar at the bottom),
 - **Fault cases:** symptom, fault codes, tests, root cause and fix for each job, searchable. No customer names, so it can feed the Workshop Datahub.
 - **On each job:** check-in (fuel, keys, items left, odometer photo), an inspection checklist (OK / Soon / Now with readings and photos) with a report link for the customer (no prices), a fault case, and a printable job card for the mechanic (no prices).
 - **Online approval:** the estimate link has an "Approve estimate" box. The customer types their name; the job shows "Approved online" and moves to In workshop.
+- **Editing a saved job:** "Edit estimate" and "Edit invoice" on the job page reopen the full form (customer, car, lines, discount). The number, date and customer link stay the same. Changing an invoice needs a reason and moves stock by the difference. The version before each change is kept under "Changes" on the job page. If the work or the price on an approved estimate changes, the customer has to approve it again. The total cannot go below what is already paid: use a credit note to give money back.
 - **Discount** on estimates and invoices (comes off before tax; printed as "Less Discount").
 - **CRM:**
   - *Customers:* type (Customer / Lead / Fleet), how they found you, tags, next follow-up. Each customer page has a follow-up card and an activity timeline (contacts, jobs, payments, bookings) with "Log contact".

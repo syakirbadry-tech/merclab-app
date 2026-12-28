@@ -513,10 +513,15 @@ async function syncVehicle(job, customerId, next) {
   }
 }
 
-// Take parts used on an invoice out of stock (once per job).
-async function takeStock(groups) {
+// Take parts used on an invoice out of stock (once per job). When an invoice
+// is edited, "before" holds the lines already taken: only the difference moves,
+// and parts removed from the invoice go back into stock.
+async function takeStock(groups, before = []) {
   const use = new Map();
-  for (const g of groups) for (const l of g.lines) if (l.type === "part" && isRec(l.partId)) use.set(l.partId, (use.get(l.partId) || 0) + l.qty);
+  const count = (gs, sign) => { for (const g of gs) for (const l of g.lines) if (l.type === "part" && isRec(l.partId)) use.set(l.partId, P.round2((use.get(l.partId) || 0) + sign * l.qty)); };
+  count(groups, 1);
+  count(before, -1);
+  for (const [id, qty] of use) if (!qty) use.delete(id);
   if (!use.size) return [];
   const parts = new Map((await db.list("parts")).map((r) => [r.id, partOut(r)]));
   const updates = [];
@@ -525,7 +530,7 @@ async function takeStock(groups) {
     const p = parts.get(id);
     if (!p) continue;
     const left = P.round2(p.qtyLeft - qty);
-    if (left < 0) low.push(p.name);
+    if (left < 0 && qty > 0) low.push(p.name);
     updates.push({ id, fields: { "Qty left": left } });
   }
   if (updates.length) await db.update("parts", updates);
@@ -587,6 +592,89 @@ router.post("/jobs", wrap(async (req, res) => {
   res.status(201).json({ job: jobOut({ ...row, fields: { ...row.fields, "Stock taken": asInvoice } }), lowStock });
 }));
 
+// The estimate's own discount and extras, kept when the invoice gets others.
+const estimateMoney = (j) => j.details.estimate || { surcharge: j.details.surcharge || 0, menus: j.details.menus || 0, discount: j.details.discount || 0 };
+
+// Everything the edit form can change, as it stands on the job now.
+function snapshot(j) {
+  const d = j.details;
+  return {
+    total: j.total, groups: j.groups, surcharge: d.surcharge || 0, menus: d.menus || 0, discount: d.discount || 0,
+    customer: { id: j.customerId, name: j.customerName, phone: j.phone, address: d.customerAddress || [] },
+    vehicle: { makeModel: j.car, regNo: j.plate, mileageKm: j.mileageKm, chassisNo: d.vehicle?.chassisNo || "", engineNo: d.vehicle?.engineNo || "", regDate: d.vehicle?.regDate || "" },
+    invoiceTo: { name: d.invoiceTo?.name || "", address: d.invoiceTo?.address || [] },
+    advisor: { name: d.advisor?.name || "", operatorId: d.advisor?.operatorId || "" },
+    refs: ["accountNo", "orderNo", "referenceNo", "wipNo", "jobNo"].map((k) => d[k] || ""),
+    plannedDate: d.plannedDate || "", repairDate: j.repairDate, dueDate: j.dueDate, notes: j.notes,
+  };
+}
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+// What the customer agrees to when approving: the work and the price.
+const agreed = (s) => [s.total, s.groups.map((g) => [g.request, g.lines.map((l) => [l.type, l.description, l.qty ?? null, l.unitPrice ?? null, l.amount])])];
+
+// Edit a saved estimate or an issued invoice. The number, date and customer
+// link stay the same; the version before each edit is kept in the job's
+// history (details.history) and is never removed.
+router.put("/jobs/:id", wrap(async (req, res) => {
+  if (!isRec(req.params.id)) throw bad("Unknown job.");
+  const b = req.body || {};
+  const cur = jobOut(await db.get("quotes", req.params.id));
+  if (cur.status === "Cancelled") throw bad("This estimate is cancelled.");
+  const rev = cur.details.rev || 0;
+  if (b.docNo !== docNoOf(cur) || Number(b.rev) !== rev) throw Object.assign(new Error("This job was changed somewhere else. Close the app, open it again, then edit."), { status: 409 });
+  const isInvoice = !!cur.invoiceNo;
+  const job = parseJob(b);
+  if (!job.notes) job.notes = cur.notes; // the form has no notes box
+  const reason = text(b.reason, 300);
+  if (isInvoice && !reason) throw bad("Write the reason for changing the invoice.");
+
+  const details = { ...detailsOf(job, cur.details), plannedDate: isInvoice ? cur.details.plannedDate || "" : job.plannedDate };
+  if (isInvoice && cur.estimateNo) details.estimate = estimateMoney(cur);
+  const { t, fields } = jobFields(job, details);
+  const total = t.grand / 100;
+  const net = P.round2(total - cur.credited);
+  const rm = (v) => `RM${M.fmt(Math.round(v * 100))}`;
+  if (net < -0.009) throw bad(`The new total ${rm(total)} is less than the ${rm(cur.credited)} already credited.`);
+  if (cur.paid - net > 0.009) throw bad(`The customer already paid ${rm(cur.paid)}, more than the new amount of ${rm(net)}. ${isInvoice ? "Use Credit note instead: it records the refund." : "Keep the total at or above the deposit."}`);
+  if (isInvoice) Object.assign(fields, { "Repair date": job.repairDate || cur.repairDate || null, "Due date": job.dueDate || cur.dueDate || null });
+
+  const customerId = isRec(b.customerId) ? b.customerId : cur.customerId;
+  const before = snapshot(cur);
+  const after = snapshot({
+    ...cur, total, groups: job.groups, details, customerId, customerName: job.customer.name, phone: job.customer.phone, car: job.vehicle.makeModel, plate: job.vehicle.regNo, mileageKm: job.vehicle.mileageKm,
+    repairDate: fields["Repair date"] ?? cur.repairDate, dueDate: fields["Due date"] ?? cur.dueDate, notes: job.notes,
+  });
+  if (same(before, after)) return res.json({ job: cur, lowStock: [], changed: false, reapprove: false });
+
+  const reapprove = !isInvoice && !!cur.approvedAt && !same(agreed(before), agreed(after));
+  details.rev = rev + 1;
+  details.history = [...(cur.details.history || []), {
+    at: new Date().toISOString(), doc: isInvoice ? "invoice" : "estimate", reason, newTotal: total,
+    ...(cur.approvedAt ? { approvedAt: cur.approvedAt, approvedName: cur.approvedName } : {}), ...before,
+  }];
+  fields["Job JSON"] = JSON.stringify(details);
+  // Airtable keeps at most 100,000 characters in one field.
+  if (fields["Job JSON"].length > 95000) throw bad("This job has been changed too many times to keep its history. Make a new estimate, or use a credit note.");
+
+  const pay = P.paymentState(net, cur.paid);
+  const unpaid = ["Draft", "Sent"].includes(cur.status) ? cur.status : "Sent";
+  Object.assign(fields, {
+    Balance: pay.balance,
+    Status: cur.paid > 0 || (isInvoice && net <= 0.009) ? (cur.paid <= 0 && cur.credited > 0 ? "Credited" : pay.status) : unpaid,
+  });
+  if (reapprove) Object.assign(fields, { "Approved at": null, "Approved name": "" });
+  const today = P.todayKL();
+  if (!isInvoice && cur.validUntil && cur.validUntil < today) fields["Valid until"] = P.addDays(today, (await loadSettings()).estimateValidityDays);
+
+  // Correcting an old job must not overwrite newer customer or car details.
+  const peopleChanged = !same([before.customer, before.vehicle], [after.customer, after.vehicle]);
+  if (peopleChanged) fields["Customer record"] = await saveCustomer(customerId, job);
+  const [row] = await db.update("quotes", [{ id: cur.id, fields }]);
+  if (peopleChanged) await syncVehicle(job, fields["Customer record"], null);
+  const lowStock = isInvoice && cur.stockTaken ? await takeStock(job.groups, cur.groups) : [];
+  res.json({ job: jobOut(row), lowStock, changed: true, reapprove });
+}));
+
 // Estimate approved and work done → invoice. Lines can be changed (final
 // lines); the estimate's lines are kept in "Estimate JSON".
 router.post("/jobs/:id/invoice", wrap(async (req, res) => {
@@ -599,6 +687,7 @@ router.post("/jobs/:id/invoice", wrap(async (req, res) => {
   const existing = await db.list("quotes", { fields: ["Invoice no"] });
   const details = detailsOf(job, cur.details);
   details.invoiceTime = nowTimeKL();
+  details.estimate = estimateMoney(cur);
   const { t, fields } = jobFields(job, details);
   const grand = t.grand / 100;
   if (cur.paid - grand > 0.009) throw bad(`The invoice total RM${M.fmt(t.grand)} is less than the RM${M.fmt(Math.round(cur.paid * 100))} already paid.`);
