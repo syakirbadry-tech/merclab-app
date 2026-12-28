@@ -861,6 +861,22 @@ test("CRM: customer details, contact log with follow-up, bookings, next service 
   const v = store.vehicles.find((r) => r.fields["Plate key"] === "WXY1234").fields;
   assert.equal(v["Next service date"], "2027-11-19");
   assert.equal(v["Next service km"], 85210 + 15000);
+  // Follow-up chosen on the invoice: months after the repair date, or an exact date.
+  const nextOn = async (choice) => {
+    const r = await call("POST", "/api/jobs", { body: { ...jobBody(["", ""]), asInvoice: true, nextService: true, repairDate: "2026-12-24", ...choice } });
+    return r.status === 201 ? store.vehicles.find((x) => x.fields["Plate key"] === "WXY1234").fields["Next service date"] : r.status;
+  };
+  assert.equal(await nextOn({ nextServiceMonths: "6" }), "2027-06-24");
+  assert.equal(await nextOn({ nextServiceMonths: "10" }), "2027-10-24");
+  assert.equal(await nextOn({ nextServiceDate: "2027-10-27" }), "2027-10-27");
+  const made = store.quotes.length;
+  for (const wrong of [{ nextServiceMonths: "0" }, { nextServiceMonths: "abc" }, { nextServiceDate: "2027-02-31" }, { nextServiceDate: "2026-12-24" }]) assert.equal(await nextOn(wrong), 400);
+  assert.equal(store.quotes.length, made, "a wrong choice does not make an invoice");
+  // The same choice when an estimate becomes an invoice.
+  const est = await call("POST", "/api/jobs", { body: jobBody(["", ""]) });
+  const toInv = await call("POST", `/api/jobs/${est.body.job.id}/invoice`, { body: { ...jobBody(["", ""]), nextService: true, repairDate: "2026-12-28", nextServiceMonths: "10" } });
+  assert.equal(toInv.status, 200);
+  assert.equal(store.vehicles.find((x) => x.fields["Plate key"] === "WXY1234").fields["Next service date"], "2027-10-28");
   const rem = await call("PATCH", "/api/vehicles/WXY1234", { body: { lastReminded: "2026-11-19" } });
   assert.equal(rem.body.lastReminded, "2026-11-19");
   assert.equal(P.addMonths("2026-01-31", 1), "2026-02-28");
@@ -1757,4 +1773,17 @@ test("alerts: morning bookings, 1-hour reminder, unpaid invoices and stock (Kual
   assert.deepEqual(b.map((x) => x.key), ["remind-recB2-2026-11-24-1530"]);
   // Nothing owed and nothing to buy: no money alert.
   assert.ok(!dueAlerts({ now: at("2026-11-24T09:05:00"), bookings: [], jobs: [], toBuy: [] }).length);
+});
+
+test("alerts: service follow-up on the day, once per car, not when already contacted", () => {
+  const { dueAlerts } = require("../server/notify");
+  const run = (day, v) => dueAlerts({ now: new Date(`${day}T09:00:00+08:00`), vehicles: [{ key: "WXY1", plate: "WXY 1", ownerName: "Demo", ownerPhone: "012", serviceDueDate: "2027-10-27", lastServiceDate: "2026-12-28", ...v }] });
+  assert.equal(run("2027-10-26").length, 0);
+  const [a] = run("2027-10-27");
+  assert.deepEqual([a.kind, a.key, a.link], ["Service", "service-WXY1-2027-10-27", "#/reminders"]);
+  assert.equal(a.title, "Call Demo: service due");
+  assert.match(a.body, /last service 28\/12\/2026/);
+  assert.equal(run("2027-10-30")[0].key, a.key, "same key, so a missed morning is caught up and never sent twice");
+  assert.equal(run("2027-11-15").length, 0);
+  assert.equal(run("2027-10-27", { lastReminded: "2027-10-20" }).length, 0);
 });

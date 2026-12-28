@@ -352,6 +352,8 @@ body:has(#view form) .fab-float { display: none !important; }
 .jf-btns { display: grid; gap: 8px; margin-top: 18px; }
 .jf .jf-chk { display: flex; gap: 10px; align-items: center; min-height: 44px; margin: 6px 0 0; font-size: 14px; font-weight: 500; color: var(--ink2); cursor: pointer; }
 .jf-chk > * { align-self: center; }
+.jf-next { margin-top: 8px; }
+.jf-next select, .jf-next input { width: 100%; min-height: 44px; font-size: 16px; }
 .jf-chk input { width: 20px; height: 20px; min-height: 0; padding: 0; flex: none; margin: 0; accent-color: var(--ink); }
 .jf-bar { display: none; }
 

@@ -1032,6 +1032,12 @@
               : `<button class="btn lg block jf-main-btn" type="submit" data-as="estimate">${icon("check")}Save estimate</button><button class="btn alt block" type="submit" data-as="invoice" title="Walk-in: the work is already done">Save as invoice</button>`}
             </div>
             <label class="jf-chk"${edit ? " hidden" : ""}><input type="checkbox" id="nextSvc" ${groups.some((g) => /SERVICE/i.test(g.request || "")) ? "checked" : ""}><span>Set next service reminder${mode === "new" ? " (if saved as invoice)" : ""}</span></label>
+            <div id="nextSvcBox" class="jf-next" hidden>
+              <label for="nextSvcWhen">Follow-up call</label>
+              <select id="nextSvcWhen">${[...new Set([6, 10, 12, Number(state.settings?.serviceIntervalMonths) || 12])].sort((a, b) => a - b).map((n) => `<option value="${n}" ${n === (Number(state.settings?.serviceIntervalMonths) || 12) ? "selected" : ""}>After ${n} months</option>`).join("")}<option value="date">Choose a date</option></select>
+              <div id="nextSvcDateW" hidden><label for="nextSvcDate">Follow-up date</label><input id="nextSvcDate" type="date"></div>
+              <p class="hint" id="nextSvcHint" role="status"></p>
+            </div>
           </div>
         </aside>
         </div>
@@ -1197,9 +1203,23 @@
       box.insertAdjacentHTML("beforeend", groupHtml({ request: pkg.request, lines: packageLines(pkg) }, 0));
       renumber();
       totals();
-      if (pkg.setsService) $("#nextSvc").checked = true;
+      if (pkg.setsService) { $("#nextSvc").checked = true; drawNext(); }
       toast(`${pkg.name} added`);
     };
+    // Service follow-up: months after the repair date, or an exact date.
+    const drawNext = () => {
+      const when = $("#nextSvcWhen").value;
+      const from = form.repairDate?.value || todayKL();
+      $("#nextSvcBox").hidden = edit || !$("#nextSvc").checked;
+      $("#nextSvcDateW").hidden = when !== "date";
+      const on = when === "date" ? $("#nextSvcDate").value : addMonthsISO(from, Number(when));
+      $("#nextSvcHint").textContent = on ? `You will be reminded to call on ${dmy(on)}.` : "Choose the date to call.";
+    };
+    $("#nextSvc").onchange = drawNext;
+    $("#nextSvcWhen").onchange = drawNext;
+    $("#nextSvcDate").onchange = drawNext;
+    form.repairDate?.addEventListener("change", drawNext);
+    drawNext();
     form.surcharge.oninput = totals;
     form.menus.oninput = totals;
     form.discount.oninput = totals;
@@ -1213,6 +1233,7 @@
         renumber();
         totals();
         $("#nextSvc").checked = true;
+        drawNext();
       }
       if (!form.mileageKm.value && out.car.mileageKm) form.mileageKm.value = out.car.mileageKm;
     }).catch((err) => { if ($("#svcBox")) $("#svcBox").innerHTML = `<div class="notice bad">${icon("alert")}<div>${esc(err.message)}</div></div>`; });
@@ -1224,6 +1245,8 @@
       if (!name) { toast("Customer name is needed."); return form.cName.focus(); }
       if (!(Number(form.mileageKm.value) > 0)) { toast("Mileage (km) is needed."); return form.mileageKm.focus(); }
       if (form.reason && !form.reason.value.trim()) { toast("Write the reason for the change."); return form.reason.focus(); }
+      const billing = as === "invoice" && !edit;
+      if (billing && $("#nextSvc").checked && $("#nextSvcWhen").value === "date" && !$("#nextSvcDate").value) { toast("Choose the service follow-up date."); return $("#nextSvcDate").focus(); }
       const cust = state.customers.find((x) => x.name.toLowerCase() === name.toLowerCase());
       // Editing: picking another saved customer moves the job to them.
       const moved = edit && cust && name.toLowerCase() !== job.customerName.toLowerCase() ? cust.id : "";
@@ -1232,6 +1255,8 @@
       const body = {
         asInvoice: as === "invoice" && mode === "new",
         nextService: $("#nextSvc").checked,
+        nextServiceMonths: $("#nextSvcWhen").value === "date" ? "" : $("#nextSvcWhen").value,
+        nextServiceDate: $("#nextSvcWhen").value === "date" ? $("#nextSvcDate").value : "",
         ...(edit ? { docNo: docNo(job), rev: job.details?.rev || 0, reason: form.reason?.value || "" } : {}),
         customerId: moved || job?.customerId || pre?.customerId || pickedId || (cust ? cust.id : ""),
         customer: { name, phone: form.cPhone.value, address: form.cAddress.value },
@@ -2603,6 +2628,11 @@
   const CTYPES = ["Customer", "Lead", "Fleet"];
   const IKINDS = ["Call", "WhatsApp", "Visit", "Email", "Note"];
   const IK_ICON = { Call: "phone", WhatsApp: "chat", Visit: "car", Email: "file", Note: "edit" };
+  const addMonthsISO = (iso, n) => {
+    const [y, m, d] = iso.split("-").map(Number);
+    const last = new Date(Date.UTC(y, m + n, 0)).getUTCDate();
+    return new Date(Date.UTC(y, m - 1 + n, Math.min(d, last))).toISOString().slice(0, 10);
+  };
   const addDaysISO = (iso, n) => new Date(Date.parse(iso + "T00:00:00Z") + n * 864e5).toISOString().slice(0, 10);
   const tagChips = (t) => String(t || "").split(",").map((x) => x.trim()).filter(Boolean).map((x) => `<span class="pill">${esc(x)}</span>`).join(" ");
   const opt = (list, cur, empty) => `${empty !== undefined ? `<option value="">${empty}</option>` : ""}${list.map((x) => `<option ${x === cur ? "selected" : ""}>${esc(x)}</option>`).join("")}`;
@@ -2730,7 +2760,7 @@
     let tab = TABS[q && q.get("tab")] ? q.get("tab") : "now";
     const ret = cars.reduce((t, v) => ({ due: t.due + (v.serviceReturns?.due || 0), back: t.back + (v.serviceReturns?.back || 0) }), { due: 0, back: 0 });
     const tileB = (ic, lbl, val, foot, t) => `<a class="tile" href="#/reminders?tab=${t}" data-t="${t}"><div class="lbl">${icon(ic)}${lbl}</div><div class="val">${val}</div><div class="foot">${foot}</div></a>`;
-    view.innerHTML = `${pageHead("Service reminders", { sub: `Next service is due ${esc(s.serviceIntervalMonths || 12)} months or ${km(s.serviceIntervalKm || 10000)} after the last one, whichever comes first` })}
+    view.innerHTML = `${pageHead("Service reminders", { sub: `Who to call for their next service. The date is chosen on each invoice; otherwise it is ${esc(s.serviceIntervalMonths || 12)} months after the last service` })}
       <div class="grid g4" style="margin-bottom:16px" id="stiles">
         ${tileB("bell", "Due now", TABS.now[1].length, `${by(["overdue"]).length} overdue`, "now")}
         ${tileB("calendar", "Next 60 days", TABS.soon[1].length, "remind early", "soon")}
@@ -2743,7 +2773,7 @@
       ? `Hi ${v.ownerName || ""}, this is ${brandName()}. Thank you for trusting us with your ${v.makeModel || "car"} (${v.plate}). When is its next service due? We would be glad to take care of it. Would you like to book a slot?`
       : v.serviceStatus === "lapsed"
         ? `Hi ${v.ownerName || ""}, this is ${brandName()}. It has been a while since your ${v.makeModel || "car"} (${v.plate}) had its service with us (${dmy(v.lastServiceDate)}). Would you like us to check it and book a service?`
-        : `Hi ${v.ownerName || ""}, this is ${brandName()}. Your ${v.makeModel || "car"} (${v.plate}) is due for service${v.serviceDueDate ? ` on ${dmy(v.serviceDueDate)}` : ""}${v.serviceDueKm ? ` or at ${Number(v.serviceDueKm).toLocaleString("en-MY")} km` : ""}. Would you like to book a slot?`;
+        : `Hi ${v.ownerName || ""}, this is ${brandName()}. Your ${v.makeModel || "car"} (${v.plate}) is due for service${v.serviceDueDate ? ` on ${dmy(v.serviceDueDate)}` : ""}. Would you like to book a slot?`;
     const draw = () => {
       $$("#rtabs a").forEach((a) => a.classList.toggle("on", a.dataset.t === tab));
       $("#rhint").textContent = TABS[tab][2];
@@ -2760,7 +2790,7 @@
               <td class="d">${v.lastServiceDate ? `${dmy(v.lastServiceDate)}<div class="sm">${[v.lastServiceKm ? km(v.lastServiceKm) : "", hist[0]?.docNo ? `inv ${esc(hist[0].docNo)}` : ""].filter(Boolean).join(" · ")}</div>
                 ${hist.length > 1 ? `<details class="sm"><summary>${hist.length} services</summary>${hist.map((h) => `<div><a href="#/jobs/${h.jobId}">${esc(h.docNo)}</a> · ${dmy(h.date)}${h.km ? " · " + km(h.km) : ""}</div>`).join("")}</details>` : ""}` : '<span class="sm">None here</span>'}</td>
               <td class="d nowrap">${v.lastReminded ? `${dmy(v.lastReminded)}<div class="sm">${ago(v.lastReminded)}</div>` : '<span class="sm">Not yet</span>'}</td>
-              <td class="num nowrap">${v.ownerPhone ? `<a class="btn wa sm" data-remind="${v.key}" href="${esc(waLink(v.ownerPhone, msgFor(v)))}" target="_blank" rel="noopener" aria-label="WhatsApp reminder to ${esc(v.ownerName || v.plate)}" title="Send reminder">${icon("chat")}</a>` : ""} <button type="button" class="btn alt sm" data-book="${v.key}" aria-label="Book ${esc(v.plate)} for service" title="Book">${icon("calendar")}</button></td></tr>`;
+              <td class="num nowrap">${v.ownerPhone ? `<a class="btn wa sm" data-remind="${v.key}" href="${esc(waLink(v.ownerPhone, msgFor(v)))}" target="_blank" rel="noopener" aria-label="WhatsApp reminder to ${esc(v.ownerName || v.plate)}" title="Send reminder">${icon("chat")}</a> <a class="btn alt sm" data-remind="${v.key}" href="tel:${esc(v.ownerPhone)}" aria-label="Call ${esc(v.ownerName || v.plate)}" title="Call">${icon("phone")}</a>` : ""} <button type="button" class="btn alt sm" data-book="${v.key}" aria-label="Book ${esc(v.plate)} for service" title="Book">${icon("calendar")}</button></td></tr>`;
           }).join("")}</tbody></table></div>`
         : emptyBox(tab === "none" ? "check" : "calendar", { now: "No services due now. Cars due in the next 60 days are on the next tab.", soon: "Nothing due in 31 to 60 days.", lapsed: "No one is more than 6 months late. Good work.", all: "No service on record yet. A service is any invoice with an oil change or a service line.", none: "Every car that came in has a service on record." }[tab]);
       $$("#rbody [data-remind]").forEach((a) => a.addEventListener("click", async () => {

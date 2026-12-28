@@ -85,7 +85,7 @@
     }
     if (Notification.permission === "denied") return '<div class="al-setup"><b>Alerts are blocked</b><p>Turn them on in the phone\'s Settings → Notifications → Merc Lab, then come back.</p></div>';
     if (sub) return '<div class="al-setup on"><span>Phone alerts are <b>on</b> for this device</span><button type="button" class="btn ghost sm" id="alOff">Turn off</button></div>';
-    return '<div class="al-setup"><b>Get a pop-up on this phone</b><p>Approvals, WhatsApp bills, bookings (8:30am and 1 hour before), unpaid invoices and stock.</p><button type="button" class="btn block" id="alOn">' + BELL + 'Turn on phone alerts</button></div>';
+    return '<div class="al-setup"><b>Get a pop-up on this phone</b><p>Approvals, WhatsApp bills, bookings (8:30am and 1 hour before), unpaid invoices, stock and service follow-ups.</p><button type="button" class="btn block" id="alOn">' + BELL + 'Turn on phone alerts</button></div>';
   }
   function render() {
     if (!btn) return;
@@ -97,7 +97,7 @@
     currentSub().then(function (sub) {
       var list = state.items.length ? state.items.map(function (i) {
         return '<a class="al-item' + (i.read ? "" : " new") + '" href="' + esc(i.link || "#/dashboard") + '" data-id="' + esc(i.id) + '"><span class="al-dot" aria-hidden="true"></span><span class="al-t"><b>' + esc(i.title) + "</b>" + (i.body ? "<span>" + esc(i.body).replace(/\n/g, "<br>") + "</span>" : "") + '<small>' + esc(ago(i.at)) + "</small></span></a>";
-      }).join("") : '<p class="al-empty">No alerts yet. They appear here when a client approves, a WhatsApp bill is read, and for bookings, unpaid invoices and stock.</p>';
+      }).join("") : '<p class="al-empty">No alerts yet. They appear here when a client approves, a WhatsApp bill is read, and for bookings, unpaid invoices, stock and service follow-ups.</p>';
       panel.innerHTML = '<div class="al-head"><div class="al-h" role="heading" aria-level="2">Alerts</div>' + (state.unread ? '<button type="button" class="btn ghost sm" id="alAll">Mark all read</button>' : "") + '<button type="button" class="btn ghost icon sm al-x" id="alClose" aria-label="Close">✕</button></div>' + phoneBlock(sub) + '<div class="al-list">' + list + "</div>";
       var on = panel.querySelector("#alOn"), off = panel.querySelector("#alOff"), all = panel.querySelector("#alAll");
       if (on) on.onclick = function () { turnOn(on); };
