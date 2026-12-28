@@ -27,10 +27,10 @@ function reset() {
   uploads.length = 0;
   store.settings.push({ id: newId(), fields: { Key: "main", "Legal name": "TNS Legacy", "Markup percent": 30, "Round to": 1, "Quote valid days": 7, "Bank account no": "1234567890", "Bank name": "Maybank", "Bank account name": "TNS Legacy" } });
 }
-db.list = async (t) => store[t].map((r) => ({ id: r.id, fields: { ...r.fields } }));
+db.list = async (t) => store[t].map((r) => ({ id: r.id, createdTime: r.createdTime, fields: { ...r.fields } }));
 db.findOne = async (t, field, value) => {
   const r = store[t].find((x) => x.fields[field] === value);
-  return r ? { id: r.id, fields: { ...r.fields } } : null;
+  return r ? { id: r.id, createdTime: r.createdTime, fields: { ...r.fields } } : null;
 };
 db.ping = async () => true;
 process.env.SETTINGS_CACHE_MS = "0";
@@ -40,9 +40,9 @@ db.get = async (t, id) => {
   return { id: r.id, fields: { ...r.fields } };
 };
 db.create = async (t, list) => list.map((fields) => {
-  const r = { id: newId(), fields: { ...fields } };
+  const r = { id: newId(), createdTime: new Date().toISOString(), fields: { ...fields } };
   store[t].push(r);
-  return { id: r.id, fields: { ...r.fields } };
+  return { id: r.id, createdTime: r.createdTime, fields: { ...r.fields } };
 });
 db.update = async (t, ups) => ups.map((u) => {
   const r = store[t].find((x) => x.id === u.id);
@@ -490,6 +490,107 @@ test("walk-in: straight to invoice takes stock and needs no estimate", async () 
   assert.equal(store.parts[0].fields["Qty left"], 2);
   const page = await call("GET", `/d/${r.body.job.invoiceToken}`, { noAuth: true });
   assert.match(page.text, /<h1>INVOICE<\/h1>/);
+});
+
+const pause = () => new Promise((r) => setTimeout(r, 5));
+const editBody = (j, extra = {}) => jobBody(["", ""], { docNo: j.invoiceNo || j.estimateNo, rev: j.details.rev || 0, customerId: j.customerId, ...extra });
+const oneLine = (amount, description = "Perform Service B") => [{ request: "to perform service b", lines: [{ type: "labour", description, amount }] }];
+
+test("edit a saved estimate: lines, discount, approval again, receipts stay as issued", async () => {
+  reset();
+  await login();
+  const j = (await call("POST", "/api/jobs", { body: jobBody(["", ""]) })).body.job; // RM 376
+  await call("POST", `/api/jobs/${j.id}/status`, { body: { status: "Sent" } });
+
+  const same = await call("PUT", `/api/jobs/${j.id}`, { body: editBody(j) });
+  assert.equal(same.status, 200);
+  assert.equal(same.body.changed, false, "saving without a change records nothing");
+
+  const dep = await call("POST", "/api/payments", { data: { jobId: j.id, amount: 100, method: "Cash" } });
+  assert.equal((await call("POST", `/d/${j.token}/approve`, { noAuth: true, body: { name: "Ali Ahmad", rev: 0 } })).status, 200);
+  await pause();
+
+  // A corrected address does not touch the approval.
+  const addr = await call("PUT", `/api/jobs/${j.id}`, { body: editBody(j, { customer: { name: "Ali Ahmad", phone: "012-345 6789", address: "9 Jalan Dua" } }) });
+  assert.equal(addr.body.reapprove, false);
+  assert.equal(addr.body.job.approvedName, "Ali Ahmad");
+  assert.equal(store.customers.length, 1);
+
+  const bigger = editBody(addr.body.job, { discount: "20" });
+  bigger.groups[0].lines.push({ type: "part", description: "AIR FILTER", qty: 1, unitPrice: "80" });
+  const e = await call("PUT", `/api/jobs/${j.id}`, { body: bigger });
+  assert.equal(e.status, 200, e.text);
+  assert.equal(e.body.job.estimateNo, j.estimateNo);
+  assert.equal(e.body.job.token, j.token);
+  assert.equal(e.body.job.total, 436);
+  assert.equal(e.body.job.balance, 336);
+  assert.equal(e.body.job.status, "Part paid");
+  assert.equal(e.body.reapprove, true);
+  assert.equal(e.body.job.approvedAt, "");
+  assert.equal(e.body.job.details.history.length, 2);
+  assert.equal(e.body.job.details.history[1].total, 376);
+  assert.equal(e.body.job.details.history[1].approvedName, "Ali Ahmad");
+
+  // The customer sees the new version, and an old open page cannot approve it.
+  const page = await call("GET", `/d/${j.token}`, { noAuth: true });
+  assert.match(page.text, /AIR FILTER/);
+  assert.match(page.text, /Approve estimate/);
+  assert.match(page.text, /rev:2/);
+  assert.equal((await call("POST", `/d/${j.token}/approve`, { noAuth: true, body: { name: "Ali Ahmad", rev: 0 } })).status, 409);
+  assert.equal((await call("POST", `/d/${j.token}/approve`, { noAuth: true, body: { name: "Ali Ahmad", rev: 2 } })).status, 200);
+
+  // The deposit receipt still shows the balance on the day it was issued.
+  const rc = await call("GET", `/d/${dep.body.payment.token}`, { noAuth: true });
+  assert.match(rc.text, /BALANCE \(RM\)<\/span><span class="num">276\.00/);
+  assert.doesNotMatch(rc.text, /AIR FILTER/);
+
+  assert.equal((await call("PUT", `/api/jobs/${j.id}`, { body: editBody(j) })).status, 409, "an old copy of the job is refused");
+  const low = await call("PUT", `/api/jobs/${j.id}`, { body: editBody(e.body.job, { groups: oneLine("50") }) });
+  assert.equal(low.status, 400);
+  assert.match(low.body.error, /already paid RM100\.00/);
+});
+
+test("edit an invoice: discount with a reason, stock moves by the difference, estimate and receipt unchanged", async () => {
+  reset();
+  await login();
+  store.parts.push({ id: "recPART0000000001", fields: { Part: "Filter", "Qty left": 5 } }, { id: "recPART0000000002", fields: { Part: "Oil", "Qty left": 10 } });
+  const ids = ["recPART0000000001", "recPART0000000002"];
+  const left = () => store.parts.map((p) => p.fields["Qty left"]);
+  const est = (await call("POST", "/api/jobs", { body: jobBody(ids) })).body.job;
+  const inv = (await call("POST", `/api/jobs/${est.id}/invoice`, { body: jobBody(ids) })).body.job;
+  assert.deepEqual(left(), [4, 6]);
+  const pay = await call("POST", "/api/payments", { data: { jobId: est.id, amount: 100, method: "Cash" } });
+  await pause();
+
+  const b = editBody(inv, { discount: "26", groups: jobBody(ids).groups });
+  assert.match((await call("PUT", `/api/jobs/${est.id}`, { body: b })).body.error, /reason/);
+  b.reason = "Regular customer";
+  b.groups[0].lines[1].description = ""; // filter removed (RM 26)
+  b.groups[0].lines[2].qty = 6; // two more oil (RM 60)
+  const e = await call("PUT", `/api/jobs/${est.id}`, { body: b });
+  assert.equal(e.status, 200, e.text);
+  const j = e.body.job;
+  assert.equal(j.invoiceNo, inv.invoiceNo);
+  assert.equal(j.invoiceDate, inv.invoiceDate);
+  assert.equal(j.total, 384);
+  assert.equal(j.balance, 284);
+  assert.deepEqual(left(), [5, 4], "removed part is back, extra oil is out");
+  assert.equal(j.details.history[0].reason, "Regular customer");
+
+  assert.match((await call("GET", `/d/${j.invoiceToken}`, { noAuth: true })).text, /BALANCE DUE \(RM\)<\/span><span class="num">284\.00/);
+  assert.match((await call("GET", `/d/${est.token}`, { noAuth: true })).text, /TOTAL \(RM\)<\/span><span class="num">376\.00/, "the estimate keeps its own total");
+  assert.match((await call("GET", `/d/${pay.body.payment.token}`, { noAuth: true })).text, /BALANCE \(RM\)<\/span><span class="num">276\.00/);
+
+  // With a credit note, then discounted down to exactly what was paid.
+  const cn = await call("POST", "/api/creditnotes", { body: { jobId: est.id, amount: 84, reason: "Goodwill" } });
+  assert.equal(cn.body.job.balance, 200);
+  const paid = await call("PUT", `/api/jobs/${est.id}`, { body: editBody(j, { groups: oneLine("184"), reason: "Agreed price" }) });
+  assert.equal(paid.body.job.balance, 0);
+  assert.equal(paid.body.job.status, "Paid");
+  assert.deepEqual(left(), [5, 10]);
+  const under = await call("PUT", `/api/jobs/${est.id}`, { body: editBody(paid.body.job, { groups: oneLine("150"), reason: "x" }) });
+  assert.equal(under.status, 400);
+  assert.match(under.body.error, /Use Credit note/);
 });
 
 test("AI failure gives a clear message and saves nothing", async () => {
