@@ -542,7 +542,7 @@
       if (sec === "pnl") return pagePnl(q);
       if (sec === "balance") return pageBalance();
       if (sec === "statements") return pageStatements(q);
-      if (sec === "suppliers") return pageSuppliers();
+      if (sec === "suppliers") return a ? pageSupplier(a) : pageSuppliers();
       if (sec === "orders") return pageOrders(q);
       if (sec === "packages") return a ? packageForm(a) : pagePackages();
       if (sec === "faults") return pageFaults();
@@ -3455,9 +3455,23 @@
 
   const supplierOwed = (name) => state.purchases.filter((p) => p.status === "Unpaid" && p.supplier.toLowerCase() === String(name).toLowerCase());
 
-  function supplierDialog(sp) {
-    const m = modal(sp ? sp.name : "Add supplier", `<form id="spf" novalidate><div class="fgrid">
-      <div class="full"><label for="sp_n" class="req">Name</label><input id="sp_n" name="name" value="${esc(sp?.name)}"></div>
+  // Suppliers you can buy from: registered ones, plus names already on earlier
+  // receipts. One entry per name; the registered spelling wins.
+  function knownSuppliers() {
+    const out = new Map();
+    for (const n of [...state.suppliers.map((s) => s.name), ...state.purchases.map((p) => p.supplier)]) {
+      const name = String(n || "").trim();
+      if (name && !out.has(name.toLowerCase())) out.set(name.toLowerCase(), name);
+    }
+    return [...out.values()].sort((a, b) => a.localeCompare(b));
+  }
+  const findSupplier = (name) => knownSuppliers().find((n) => n.toLowerCase() === String(name || "").trim().toLowerCase());
+
+  // With onSaved the page is not redrawn, so a half-filled form behind the
+  // dialog keeps what was typed.
+  function supplierDialog(sp, { name = "", onSaved } = {}) {
+    const m = modal(sp ? sp.name : onSaved ? "Register new supplier" : "Add supplier", `<form id="spf" novalidate><div class="fgrid">
+      <div class="full"><label for="sp_n" class="req">Name</label><input id="sp_n" name="name" value="${esc(sp ? sp.name : name)}"></div>
       <div><label for="sp_p">Phone</label><input id="sp_p" name="phone" type="tel" value="${esc(sp?.phone)}"></div><div><label for="sp_c">Contact person</label><input id="sp_c" name="contact" value="${esc(sp?.contact)}"></div>
       <div><label for="sp_a">Your account no</label><input id="sp_a" name="accountNo" value="${esc(sp?.accountNo)}"></div><div><label for="sp_t">Pay within (days)</label><input id="sp_t" name="termsDays" type="number" min="0" inputmode="numeric" value="${esc(sp?.termsDays ?? "")}"></div>
       <div class="full"><label for="sp_no">Notes</label><textarea id="sp_no" name="notes" rows="2">${esc(sp?.notes)}</textarea></div></div>
@@ -3466,12 +3480,12 @@
       e.preventDefault();
       busy(e.submitter, true, "Saving…");
       try {
-        if (sp) await api(`/suppliers/${sp.id}`, { method: "PATCH", body: formObj(e.target) });
-        else await api("/suppliers", { method: "POST", body: formObj(e.target) });
+        const saved = sp ? await api(`/suppliers/${sp.id}`, { method: "PATCH", body: formObj(e.target) }) : await api("/suppliers", { method: "POST", body: formObj(e.target) });
         await refresh("suppliers");
         m.close();
         toast("Supplier saved");
-        route();
+        if (onSaved) onSaved(saved);
+        else route();
       } catch (err) {
         toast(err.message, "err");
         busy(e.submitter, false);
@@ -3479,33 +3493,128 @@
     };
   }
 
-  function pageSuppliers() {
-    crumbs([["Suppliers"]]);
-    const t = todayKL();
-    const unpaid = state.purchases.filter((p) => p.status === "Unpaid").sort((a, b) => (a.dueDate || a.date).localeCompare(b.dueDate || b.date));
-    const names = new Set(state.suppliers.map((s) => s.name.toLowerCase()));
-    const extra = [...new Set(state.purchases.map((p) => p.supplier).filter((n) => n && !names.has(n.toLowerCase())))];
-    view.innerHTML = `${pageHead("Suppliers", { sub: "Who you buy parts from, and what you still owe them", acts: `<button class="btn" id="spAdd">${icon("plus")}Add supplier</button>` })}
-      <div class="grid g2" style="margin-bottom:16px"><div class="tile"><div class="lbl">${icon("alert")}You owe suppliers</div><div class="val">${rm(sum(unpaid, (p) => p.total))}</div><div class="foot">${unpaid.length} unpaid bill(s)</div></div>
-        <div class="tile"><div class="lbl">${icon("calendar")}Overdue</div><div class="val">${rm(sum(unpaid.filter((p) => p.dueDate && p.dueDate < t), (p) => p.total))}</div><div class="foot">past the due date</div></div></div>
-      <div class="card flush"><div class="card-h" style="padding:16px 18px 0"><h2>Bills to pay</h2></div>${unpaid.length ? `<div class="tbl-wrap" style="margin-top:10px"><table class="tbl"><thead><tr><th>Supplier</th><th class="d">Ref</th><th class="d">Bought</th><th>Due</th><th class="num">Amount</th><th></th></tr></thead><tbody>
-        ${unpaid.map((p) => `<tr><td class="strong">${esc(p.supplier)}<div class="sm">${esc(p.receiptNo || p.ref)}</div></td><td class="d">${esc(p.ref)}</td><td class="d nowrap">${dmy(p.date)}</td><td class="nowrap">${p.dueDate ? (p.dueDate < t ? pill(dmy(p.dueDate), "bad") : dmy(p.dueDate)) : "—"}</td><td class="num strong">${rm(p.total)}</td>
-          <td class="num"><button type="button" class="btn alt sm" data-pay="${p.id}">${icon("check")}Paid</button></td></tr>`).join("")}</tbody></table></div>` : `<div style="padding:4px 18px 18px" class="muted">${icon("check")} Nothing owed to suppliers.</div>`}</div>
-      <div class="card flush"><div class="card-h" style="padding:16px 18px 0"><h2>Suppliers</h2></div>${state.suppliers.length || extra.length ? `<div class="tbl-wrap" style="margin-top:10px"><table class="tbl"><thead><tr><th>Name</th><th class="d">Phone</th><th class="d">Terms</th><th class="num d">Bills</th><th class="num">Owed</th></tr></thead><tbody>
-        ${state.suppliers.map((s) => `<tr class="tap" data-sp="${s.id}" tabindex="0"><td class="strong">${esc(s.name)}<div class="sm">${esc(s.contact)}</div></td><td class="d">${esc(s.phone)}</td><td class="d">${s.termsDays ? s.termsDays + " days" : "—"}</td>
-          <td class="num d">${state.purchases.filter((p) => p.supplier.toLowerCase() === s.name.toLowerCase()).length}</td><td class="num strong">${rm(sum(supplierOwed(s.name), (p) => p.total))}</td></tr>`).join("")}
-        ${extra.map((n) => `<tr><td>${esc(n)}<div class="sm">From receipts · <button type="button" class="btn ghost sm" data-addsp="${esc(n)}">Add details</button></div></td><td class="d"></td><td class="d"></td><td class="num d">${state.purchases.filter((p) => p.supplier === n).length}</td><td class="num strong">${rm(sum(supplierOwed(n), (p) => p.total))}</td></tr>`).join("")}
-        </tbody></table></div>` : emptyBox("parts", "No suppliers yet. They appear here from your supplier receipts.")}</div>`;
-    $("#spAdd").onclick = () => supplierDialog(null);
-    $$("[data-sp]").forEach((el) => (el.onclick = () => supplierDialog(state.suppliers.find((s) => s.id === el.dataset.sp))));
-    $$("[data-addsp]").forEach((b) => (b.onclick = async () => {
-      try { await api("/suppliers", { method: "POST", body: { name: b.dataset.addsp } }); await refresh("suppliers"); route(); } catch (err) { toast(err.message, "err"); }
-    }));
+  // How many pieces are on a supplier bill: its lines read "2 x Oil filter @ RM20.00".
+  const billQty = (p) => sum(p.items.split("\n"), (l) => (l.match(/^\s*(\d+(?:\.\d+)?)\s*x\s/i) || [])[1]);
+  // "2 x Oil filter (A 270 180 01 09) @ RM75.00" -> name, qty and cost (null when the bill has no price).
+  function billLine(line) {
+    const m = line.match(/^\s*(\d+(?:\.\d+)?)\s*x\s+(.*?)(?:\s*@\s*RM\s*([\d.,]+))?\s*$/i);
+    return m ? { qty: Number(m[1]), name: m[2], cost: m[3] ? Number(m[3].replace(/,/g, "")) : null } : null;
+  }
+  const nameKey = (n) => String(n || "").trim().toLowerCase();
+  const supplierBills = (name) => state.purchases.filter((p) => nameKey(p.supplier) === nameKey(name));
+  const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+  let supPeriod = "";
+  let supSort = "total";
+
+  // One row per supplier: everyone we bought from in the period, then
+  // registered suppliers with nothing bought in it.
+  function boughtBySupplier(range) {
+    const rows = new Map();
+    const row = (name) => {
+      const key = nameKey(name);
+      if (!rows.has(key)) rows.set(key, { name: findSupplier(name) || "", bills: 0, qty: 0, total: 0, reg: state.suppliers.find((s) => nameKey(s.name) === key) });
+      return rows.get(key);
+    };
+    for (const p of state.purchases.filter((x) => inRange(x.date, range))) {
+      const r = row(p.supplier);
+      r.bills += 1;
+      r.qty = r2(r.qty + billQty(p));
+      r.total = r2(r.total + p.total);
+    }
+    state.suppliers.forEach((s) => row(s.name));
+    return [...rows.values()];
+  }
+
+  function bindPaid() {
     $$("[data-pay]").forEach((b) => (b.onclick = async () => {
       const d = prompt("Paid on (YYYY-MM-DD):", todayKL());
       if (d === null) return;
       try { await api(`/purchases/${b.dataset.pay}`, { method: "PATCH", body: { status: "Paid", paidOn: d } }); await refresh("purchases"); toast("Marked paid"); route(); } catch (err) { toast(err.message, "err"); }
     }));
+  }
+  const paidBtn = (p) => `<button type="button" class="btn alt" data-pay="${p.id}" aria-label="Mark ${esc(p.receiptNo || p.ref)} as paid">${icon("check")}Paid</button>`;
+  const dueText = (p) => (!p.dueDate ? "No due date" : p.dueDate < todayKL() ? `<b class="late">Overdue ${dmy(p.dueDate)}</b>` : `Pay by ${dmy(p.dueDate)}`);
+  const unpaidFirst = (list) => list.filter((p) => p.status === "Unpaid").sort((a, b) => (a.dueDate || a.date).localeCompare(b.dueDate || b.date));
+
+  function drawBought() {
+    const per = supPeriod || "y:" + todayKL().slice(0, 4);
+    const rows = boughtBySupplier(periodRange(per)).sort((a, b) => b[supSort] - a[supSort] || a.name.localeCompare(b.name));
+    const top = Math.max(...rows.map((r) => r[supSort]), 0);
+    const bills = sum(rows, (r) => r.bills);
+    $("#spBought").innerHTML = `${periodPicker("spPer", per)}
+      <div class="sup-sum"><span class="muted">Bought, ${esc(periodLabel(per))}</span><b class="num">${rm(sum(rows, (r) => r.total))}</b><span><b>${plural(r2(sum(rows, (r) => r.qty)), "item")}</b> on ${plural(bills, "bill")}</span></div>
+      <div class="sup-h"><h2>By supplier</h2><div class="seg" id="spSort" role="group" aria-label="Sort suppliers">${[["total", "By RM"], ["qty", "By items"]].map(([k, n]) => `<button type="button" data-k="${k}" class="${k === supSort ? "on" : ""}" aria-pressed="${k === supSort}">${n}</button>`).join("")}</div></div>
+      ${rows.length ? `<div class="sup-list"><div class="sup-r head" aria-hidden="true"><span>Supplier</span><span>Compared</span><span class="n">Bought</span><span class="n">Items</span><span class="n">Bills</span><span>Phone</span><span class="n">You owe</span></div>
+      ${rows.map((r) => {
+        const owed = r.name ? sum(supplierOwed(r.name), (p) => p.total) : 0;
+        const body = `<span class="nm">${esc(r.name || "No supplier name")}</span><span class="cmp" aria-hidden="true"><i style="width:${top > 0 ? Math.max(0, Math.round((r[supSort] / top) * 100)) : 0}%"></i></span><span class="amt num">${rm(r.total)}</span>
+          <span class="qty num">${plural(r.qty, "item")}</span><span class="bl num">${plural(r.bills, "bill")}</span><span class="ph-no">${esc(r.reg?.phone || "—")}</span><span class="owe num">${owed ? rm(owed) : "—"}</span>${r.reg || !r.name ? "" : `<span class="tagw"><span class="pill plain soon">Not registered</span></span>`}`;
+        return r.name ? `<a class="sup-r" href="#/suppliers/${encodeURIComponent(r.name)}">${body}</a>` : `<div class="sup-r">${body}</div>`;
+      }).join("")}</div>` : `<p class="muted">No suppliers yet. Add one, or they appear here from your supplier receipts.</p>`}`;
+    bindPeriod("spPer", (p) => { supPeriod = p; drawBought(); });
+    $("#spSort").onclick = (e) => { const b = e.target.closest("[data-k]"); if (b) { supSort = b.dataset.k; drawBought(); } };
+  }
+
+  function pageSuppliers() {
+    crumbs([["Suppliers"]]);
+    const t = todayKL();
+    const unpaid = unpaidFirst(state.purchases);
+    const late = sum(unpaid.filter((p) => p.dueDate && p.dueDate < t), (p) => p.total);
+    view.innerHTML = `${pageHead("Suppliers", { sub: "Who you buy parts from, and what you still owe them", acts: `<button class="btn" id="spAdd">${icon("plus")}Add supplier</button>` })}
+      <section class="card" id="spBought" aria-label="Bought from each supplier"></section>
+      <section class="card sup-bills"><div class="sup-h"><h2>Bills to pay</h2><b class="num">${rm(sum(unpaid, (p) => p.total))}</b></div>
+        <p class="muted">${unpaid.length ? `${unpaid.length} unpaid, ${late ? `<b class="late">${rm(late)} overdue</b>` : "none overdue"}` : "Nothing owed to suppliers."}</p>
+        ${unpaid.map((p) => `<div class="sup-b"><div class="grow"><b>${esc(p.supplier || "No supplier name")}</b><span>${esc(p.receiptNo || p.ref)}<i class="sup-d"> · bought ${dmy(p.date)}</i></span><span>${dueText(p)}</span></div><b class="num">${rm(p.total)}</b>${paidBtn(p)}</div>`).join("")}</section>`;
+    drawBought();
+    $("#spAdd").onclick = () => supplierDialog(null);
+    bindPaid();
+  }
+
+  function pageSupplier(key) {
+    const name = findSupplier(key);
+    if (!name) return void (location.hash = "#/suppliers");
+    crumbs([["Suppliers", "#/suppliers"], [name]]);
+    const reg = state.suppliers.find((s) => nameKey(s.name) === nameKey(name));
+    const year = supPeriod ? supPeriod.slice(2, 6) : todayKL().slice(0, 4);
+    const all = supplierBills(name);
+    const bills = all.filter((p) => p.date.startsWith(year)).sort((x, y) => y.date.localeCompare(x.date));
+    const unpaid = unpaidFirst(all);
+    const months = [...Array(12)].map((_, i) => {
+      const list = bills.filter((p) => Number(p.date.slice(5, 7)) === i + 1);
+      return { i, total: r2(sum(list, (p) => p.total)), qty: r2(sum(list, billQty)) };
+    });
+    const top = Math.max(...months.map((m) => m.total), 0);
+    const last = [...months].reverse().find((m) => m.total > 0);
+    const mName = (i) => new Date(Date.UTC(2026, i, 1)).toLocaleDateString("en-MY", { month: "long", timeZone: "UTC" });
+    const parts = new Map();
+    for (const l of bills.flatMap((p) => p.items.split("\n")).map(billLine).filter(Boolean)) {
+      const k = nameKey(l.name);
+      const x = parts.get(k) || { name: l.name, qty: 0, cost: 0 };
+      x.qty = r2(x.qty + l.qty);
+      x.cost = l.cost === null || x.cost === null ? null : r2(x.cost + l.qty * l.cost);
+      parts.set(k, x);
+    }
+    const most = [...parts.values()].sort((a, b) => b.qty - a.qty || (b.cost || 0) - (a.cost || 0)).slice(0, 5);
+    const about = reg ? [reg.contact, reg.phone, reg.termsDays ? `pay within ${reg.termsDays} days` : "", reg.accountNo ? `account ${reg.accountNo}` : ""].filter(Boolean).join(" · ") || "No contact details yet" : "Not registered yet. The name comes from a receipt.";
+    view.innerHTML = `${pageHead(esc(name), { back: "#/suppliers", sub: esc(about), acts: `${reg?.phone ? `<a class="btn alt" href="tel:${esc(reg.phone)}">${icon("phone")}Call</a>` : ""}<button type="button" class="btn ${reg ? "alt" : ""}" id="spEdit">${icon(reg ? "edit" : "plus")}${reg ? "Edit details" : "Register"}</button>` })}
+      ${reg?.notes ? `<p class="sup-note">${esc(reg.notes)}</p>` : ""}
+      <div class="sup-cols"><div>
+      <section class="card"><div class="sup-sum"><span class="muted">Bought, Year ${year}</span><b class="num">${rm(sum(bills, (p) => p.total))}</b><span><b>${plural(r2(sum(bills, billQty)), "item")}</b> on ${plural(bills.length, "bill")}</span></div>
+        ${last ? `<div class="sup-chart" role="img" aria-label="Bought each month in ${year}: ${months.filter((m) => m.total > 0).map((m) => `${mName(m.i)} ${rm(m.total)}`).join(", ")}">${months.map((m) => `<div class="${m === last ? "on" : ""}"><i style="height:${top > 0 ? Math.max(m.total > 0 ? 3 : 1, Math.round((m.total / top) * 96)) : 1}px"></i><span>${mName(m.i)[0]}</span></div>`).join("")}</div>
+        <p class="muted" style="margin:10px 0 0"><b>${mName(last.i)}: ${rm(last.total)}</b>, ${plural(last.qty, "item")}</p>` : ""}</section>
+      ${unpaid.length ? `<section class="card sup-bills"><div class="sup-h"><h2>You still owe</h2><b class="num">${rm(sum(unpaid, (p) => p.total))}</b></div>
+        ${unpaid.map((p) => `<div class="sup-b"><div class="grow"><b>${esc(p.receiptNo || p.ref)}</b><span>${dueText(p)}</span></div><b class="num">${rm(p.total)}</b>${paidBtn(p)}</div>`).join("")}</section>` : ""}
+      ${most.length ? `<section class="card sup-bills"><h2>Parts you buy most</h2>${most.map((x) => `<div class="sup-b"><div class="grow"><b>${esc(x.name)}</b></div><span class="num nowrap">${plural(x.qty, "item")}</span>${x.cost ? `<b class="num">${rm(x.cost)}</b>` : ""}</div>`).join("")}</section>` : ""}
+      </div><div>
+      <section class="card sup-bills"><h2>Bills in ${year}</h2><div id="spBills"></div></section></div></div>`;
+    const draw = (n) => {
+      $("#spBills").innerHTML = `${bills.slice(0, n).map((p) => `<div class="sup-b bill"><div class="grow"><b>${dmy(p.date)} · ${esc(p.receiptNo || p.ref)}</b>${p.items.split("\n").filter(Boolean).map((l) => `<span>${esc(l)}</span>`).join("")}${p.receipt ? `<a href="${esc(p.receipt)}" target="_blank" rel="noopener">View receipt</a>` : ""}</div><div class="end"><b class="num">${rm(p.total)}</b>${p.status === "Unpaid" ? pill("Pay later", "warn") : pill("Paid", "ok")}</div></div>`).join("") || `<p class="muted">Nothing bought in ${year}.</p>`}
+        ${bills.length > n ? `<button type="button" class="btn alt block" id="spMore">Show all ${bills.length} bills</button>` : ""}`;
+      if ($("#spMore")) $("#spMore").onclick = () => draw(bills.length);
+    };
+    draw(10);
+    $("#spEdit").onclick = () => (reg ? supplierDialog(reg) : supplierDialog(null, { name, onSaved: () => route() }));
+    bindPaid();
   }
 
   // ---------- parts ordered for a job ----------
@@ -4285,8 +4394,8 @@
   function matchReceipt(sug) {
     const bare = (s) => String(s || "").toLowerCase().replace(/\b(sdn|bhd|berhad|enterprise|trading|co)\b|[^a-z0-9 ]/g, " ").replace(/\s+/g, " ").trim();
     const got = bare(sug.supplier);
-    const names = [...new Set([...state.suppliers.map((x) => x.name), ...state.parts.map((x) => x.supplier)].filter(Boolean))];
-    const sup = got && names.find((n) => bare(n) && (got.includes(bare(n)) || bare(n).includes(got)));
+    const names = knownSuppliers();
+    const sup = findSupplier(sug.supplier) || got && names.find((n) => bare(n) && (got.includes(bare(n)) || bare(n).includes(got)));
     const items = (sug.items || []).map((it) => {
       const k = knownPart(it.partNo);
       if (!k) return { ...it, newPart: !!partKey(it.partNo) };
@@ -4301,8 +4410,7 @@
   // receipt total, and this receipt was not saved before.
   function autoSaveReceipt(sug) {
     const sp = state.suppliers.find((x) => x.name.toLowerCase() === String(sug.supplier || "").trim().toLowerCase());
-    const knownSup = sp || state.parts.some((p) => p.supplier && p.supplier.toLowerCase() === String(sug.supplier || "").trim().toLowerCase());
-    if (!knownSup || !sug.date || !String(sug.receiptNo || "").trim()) return null;
+    if (!findSupplier(sug.supplier) || !sug.date || !String(sug.receiptNo || "").trim()) return null;
     const items = sug.items || [];
     if (!items.length || !items.every((it) => it.receiptName && Number(it.qty) > 0 && Number(it.unitCost) > 0)) return null;
     const sum = r2(items.reduce((t, it) => t + Number(it.qty) * Number(it.unitCost), 0));
@@ -4335,11 +4443,15 @@
     $("#buyCard").hidden = false;
     const box = $("#buyForm");
     const c = (v) => (ai && v != null && v !== "" ? "ai" : "");
+    const known = findSupplier(sug.supplier);
+    const unknown = known ? "" : String(sug.supplier || "").trim();
     box.innerHTML = `
       ${ai ? `<div class="notice">${icon("alert")}<div>AI filled the <b>blue</b> boxes. Check them against the receipt, then save.</div></div>` : ""}
       ${inboxItem ? `<p style="margin:0 0 8px">${icon("chat")} From WhatsApp · ${inboxFileLink(inboxItem)}</p>` : ""}
       <form id="purForm" novalidate>
-        <div class="fgrid3"><div><label for="pu_s">Supplier</label><input id="pu_s" class="${c(sug.supplier)}" name="supplier" value="${esc(sug.supplier || "")}"></div>
+        <div class="fgrid3"><div><label for="pu_s" class="req">Supplier</label><select id="pu_s" class="${c(known)}" name="supplier">${opt(knownSuppliers(), known, "— choose —")}</select>
+            ${unknown ? `<p class="hint" id="pu_new">The receipt says “${esc(unknown)}”, which is not registered. Choose a supplier, or register this one.</p>` : ""}
+            <button type="button" class="btn alt sm" id="pu_reg" style="margin-top:8px">${icon("plus")}Register new supplier</button></div>
           <div><label for="pu_d">Date</label><input id="pu_d" class="${c(sug.date)}" name="date" type="date" value="${esc(sug.date || "")}"></div>
           <div><label for="pu_r">Receipt no</label><input id="pu_r" class="${c(sug.receiptNo)}" name="receiptNo" value="${esc(sug.receiptNo || "")}"></div></div>
         <div id="purItems">${sug.items.map((it) => itemRow(it, ai)).join("")}</div>
@@ -4372,6 +4484,14 @@
       }
     });
     $("#addItem").onclick = () => items.insertAdjacentHTML("beforeend", itemRow({ name: "", qty: 1, unitCost: null }, false));
+    $("#pu_reg").onclick = () => {
+      stopAuto();
+      supplierDialog(null, { name: unknown, onSaved: (sp) => {
+        form.supplier.innerHTML = opt(knownSuppliers(), findSupplier(sp.name), "— choose —");
+        form.supplier.classList.remove("ai");
+        $("#pu_new")?.remove();
+      } });
+    };
     form.payst.onchange = () => {
       $("#pu_dueW").hidden = form.payst.value !== "later";
       const sp = state.suppliers.find((x) => x.name.toLowerCase() === form.supplier.value.trim().toLowerCase());
@@ -4410,6 +4530,10 @@
     form.onsubmit = async (e) => {
       e.preventDefault();
       stopAuto();
+      if (!form.supplier.value) {
+        toast("Choose the supplier. If it is new, register it first.", "err");
+        return form.supplier.focus();
+      }
       const data = {
         supplier: form.supplier.value, date: form.date.value, receiptNo: form.receiptNo.value, total: form.total.value,
         paid: form.payst.value !== "later", dueDate: form.dueDate.value, inboxId: inboxItem ? inboxItem.id : "",
