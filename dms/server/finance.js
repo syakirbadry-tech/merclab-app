@@ -105,7 +105,7 @@ h1{text-align:center;font-size:24px;margin:18px 0}table{width:100%;border-collap
 ${row("Vehicle", esc([job?.car, job?.plate].filter(Boolean).join(" · ")))}${row("Reason", esc(cn.reason).replace(/\n/g, "<br>"))}
 ${row("Amount Credited (RM)", `<span class="big">${M.fmt(Math.round(cn.amount * 100))}</span>`)}${cn.refund ? row("Refunded to Customer (RM)", `${M.fmt(Math.round(cn.refund * 100))}${cn.refundMethod ? " by " + esc(cn.refundMethod) : ""}`) : ""}</table>
 <div class="f">This is a computer generated credit note, no signature is required. ${esc(company.legalName)}</div></div>
-<div class="bar"><button onclick="window.print()">Save as PDF / Print</button></div></body></html>`;
+<div class="bar"><button onclick="window.mlPrint?mlPrint():window.print()">Save as PDF / Print</button></div><script src="/print.js"></script></body></html>`;
 }
 
 function register(router, { wrap, oneFile, fileOf, bodyData, jobOut, newToken }) {
