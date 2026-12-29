@@ -2067,7 +2067,7 @@
       </div>`;
 
       $$("[data-edit]").forEach((b) => (b.onclick = () => faultDialog(f)));
-      $("#hePrint").onclick = () => window.print();
+      $("#hePrint").onclick = () => mlPrint();
       $$("[data-view]").forEach((b) => (b.onclick = () => { client = b.dataset.view === "client"; draw(); }));
       $$("[data-go]").forEach((a) => (a.onclick = (e) => {
         e.preventDefault();
@@ -2614,7 +2614,7 @@
     };
     const onKey = (e) => e.key === "Escape" && close();
     el.querySelector(".jc-bk").onclick = close;
-    el.querySelector(".jc-pr").onclick = () => window.print();
+    el.querySelector(".jc-pr").onclick = () => mlPrint();
     document.addEventListener("keydown", onKey);
     window.addEventListener("hashchange", close);
     document.body.classList.add("jc-on");
@@ -3443,7 +3443,7 @@
       history.replaceState(null, "", `#/statements?y=${year}`);
       draw();
     };
-    $("#fsPrint").onclick = () => window.print();
+    $("#fsPrint").onclick = () => mlPrint();
     draw();
   }
 

@@ -427,7 +427,8 @@ ${footer(doc, company, i + 1, pages.length)}
 <style>${CSS.split("url(/fonts/").join("url(" + fontBase)}${screen ? SCREEN_CSS : ""}</style></head><body>
 ${screen && o.draft ? `<div class="staff no-print">Staff view: the amber boxes show details that are still missing. The customer does not see them, and they never print.</div>` : ""}
 <div class="sheet" id="sheet">${pagesHtml}</div>
-${screen ? `<div class="bar no-print"><button type="button" onclick="window.print()">Save as PDF / Print</button></div>
+${screen ? `<div class="bar no-print"><button type="button" onclick="window.mlPrint?mlPrint():window.print()">Save as PDF / Print</button></div>
+<script src="/print.js"></script>
 <script>(function(){function fit(){var s=document.getElementById("sheet");var w=document.documentElement.clientWidth||window.innerWidth;var z=Math.min(1,(w-16)/794);s.style.transform=z<1?"scale("+z+")":"";s.style.marginBottom=z<1?(-s.offsetHeight*(1-z))+"px":"";}fit();window.addEventListener("resize",fit);window.addEventListener("load",fit)})()</script>` : ""}
 </body></html>`;
 }

@@ -300,7 +300,12 @@ test("missing mileage: staff get a form, customers a polite note; the mileage ro
   const ok = await call("POST", `/api/jobs/${id}/mileage`, { body: { mileageKm: "72,769" } });
   assert.equal(ok.status, 200);
   assert.equal(ok.body.mileageKm, 72769);
-  assert.match((await call("GET", `/d/${j.body.job.token}`, { noAuth: true })).text, /<h1>ESTIMATE<\/h1>/);
+  const ready = await call("GET", `/d/${j.body.job.token}`, { noAuth: true });
+  assert.match(ready.text, /<h1>ESTIMATE<\/h1>/);
+  // The print button goes through print.js, which helps when the iPhone app cannot print.
+  assert.match(ready.text, /onclick="window\.mlPrint\?mlPrint\(\):window\.print\(\)"/);
+  assert.match(ready.text, /<script src="\/print\.js"><\/script>/);
+  assert.match((await call("GET", "/print.js", { noAuth: true })).text, /window\.mlPrint = /);
 });
 
 // ================= AI cleaning =================
