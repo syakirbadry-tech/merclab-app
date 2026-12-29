@@ -44,7 +44,7 @@ A dark menu on the left (on a phone: the Menu button and the bar at the bottom),
 
 ## The flow
 
-1. **Parts tab:** upload a supplier receipt (photo or PDF). AI reads the supplier, date and each part. Selling price = cost + your markup %, rounded up. Check the blue boxes, then Save. The supplier is always picked from the list (registered suppliers and names on earlier receipts); a new one is added with "Register new supplier". **Suppliers** shows how many items and how much RM you bought from each one, by month or year.
+1. **Parts tab:** upload a supplier receipt (photo or PDF). AI reads the supplier, date and each part. Selling price = cost + your markup %, rounded up. Check the blue boxes, then Save. The supplier is always picked from the list (registered suppliers and names on earlier receipts); a new one is added with "Register new supplier". **Suppliers** shows how many items and how much RM you bought from each one, by month or year; open a supplier for its months, most-bought parts and bills.
 2. **Jobs tab:** **ESTIMATE → INVOICE.**
    - Make an estimate: customer, vehicle (mileage is required), and one or more customer requests (C1, C2…) with part, labour, sundry and sublet lines.
    - When the work is done, press **Work done → make invoice**. The lines are copied and can be changed to the final ones. The estimate stays as it was.
