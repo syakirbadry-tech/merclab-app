@@ -370,6 +370,7 @@ test("receipt → parts → estimate → deposit → invoice → final payment �
   assert.equal(ex.status, 200);
   assert.equal(ex.body.suggestion.items[0].sellingPrice, 26);
   assert.equal(store.purchases.length, 0, "extract saves nothing");
+  assert.equal((await call("POST", "/api/suppliers", { body: { name: "Auto Parts KL" } })).status, 201);
   const sv = await call("POST", "/api/purchases", { file: { type: "image/jpeg" }, data: { supplier: "Auto Parts KL", date: "2026-11-18", total: 140, items: ex.body.suggestion.items } });
   assert.equal(sv.status, 201);
   assert.equal(sv.body.ref, "PUR-2026-00001");
@@ -591,6 +592,32 @@ test("edit an invoice: discount with a reason, stock moves by the difference, es
   const under = await call("PUT", `/api/jobs/${est.id}`, { body: editBody(paid.body.job, { groups: oneLine("150"), reason: "x" }) });
   assert.equal(under.status, 400);
   assert.match(under.body.error, /Use Credit note/);
+});
+
+test("stock in: only a supplier we already have; a new one is registered first", async () => {
+  reset();
+  await login();
+  const buy = (supplier) => call("POST", "/api/purchases", { data: { supplier, date: "2026-11-18", items: [{ name: "Oil filter", qty: 2, unitCost: 26 }] } });
+  const none = await buy("  ");
+  assert.equal(none.status, 400);
+  assert.match(none.body.error, /Choose the supplier/);
+  const unknown = await buy("Demo Spares");
+  assert.equal(unknown.status, 400);
+  assert.match(unknown.body.error, /not registered/);
+  assert.equal(store.purchases.length, 0);
+  assert.equal(store.parts.length, 0);
+
+  assert.equal((await call("POST", "/api/suppliers", { body: { name: "Demo Spares" } })).status, 201);
+  const twice = await call("POST", "/api/suppliers", { body: { name: "demo spares " } });
+  assert.equal(twice.status, 400);
+  assert.match(twice.body.error, /already registered/);
+  assert.equal((await buy("demo spares")).status, 201);
+  assert.equal(store.purchases[0].fields.Supplier, "Demo Spares", "the registered spelling is saved");
+  assert.equal(store.parts[0].fields.Supplier, "Demo Spares");
+
+  // A name already on an earlier receipt counts as existing.
+  store.purchases.push({ id: newId(), fields: { Ref: "PUR-2026-00090", Supplier: "Old Shop" } });
+  assert.equal((await buy("Old Shop")).status, 201);
 });
 
 test("AI failure gives a clear message and saves nothing", async () => {
@@ -1003,11 +1030,12 @@ test("WhatsApp: only signed messages from the owner's number land in the Inbox, 
   const item = ib.body.inbox[0];
   assert.equal(item.suggestion.supplier, "Auto Parts KL");
   store.inbox[0].fields.File = [{ id: "attX", url: "https://files.test/bill.jpg", filename: "bill.jpg" }];
+  store.suppliers.push({ id: newId(), fields: { Name: "Auto Parts KL" } });
   const sv = await call("POST", "/api/purchases", { data: { inboxId: item.id, supplier: "Auto Parts KL", date: "2026-11-18", items: [{ name: "Oil filter", qty: 2, unitCost: 26 }] } });
   assert.equal(sv.status, 201);
   assert.equal(store.purchases[0].fields.Receipt[0].url, "https://files.test/bill.jpg");
   assert.equal(store.inbox[0].fields.Status, "Saved");
-  assert.equal((await call("POST", "/api/purchases", { data: { inboxId: item.id, supplier: "x", items: [{ name: "a", qty: 1, unitCost: 1 }] } })).status, 400);
+  assert.equal((await call("POST", "/api/purchases", { data: { inboxId: item.id, supplier: "Auto Parts KL", items: [{ name: "a", qty: 1, unitCost: 1 }] } })).status, 400);
   for (const k of ["WA_TOKEN", "WA_PHONE_ID", "WA_APP_SECRET", "WA_VERIFY_TOKEN", "WA_ALLOWED"]) delete process.env[k];
 });
 

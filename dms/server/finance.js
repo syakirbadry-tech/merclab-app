@@ -202,7 +202,10 @@ function register(router, { wrap, oneFile, fileOf, bodyData, jobOut, newToken })
   };
   crud("suppliers", "suppliers", supplierOut, supplierFields, (a, b) => a.name.localeCompare(b.name));
   router.post("/suppliers", wrap(async (req, res) => {
-    const [row] = await db.create("suppliers", [supplierFields(req.body || {}, false)]);
+    const fields = supplierFields(req.body || {}, false);
+    const same = (await db.list("suppliers", { fields: ["Name"] })).some((r) => text(r.fields.Name, 120).toLowerCase() === fields.Name.toLowerCase());
+    if (same) throw bad(`"${fields.Name}" is already registered. Choose it from the list.`);
+    const [row] = await db.create("suppliers", [fields]);
     res.status(201).json(supplierOut(row));
   }));
 

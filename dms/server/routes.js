@@ -221,7 +221,6 @@ router.post("/purchases", oneFile, wrap(async (req, res) => {
   const d = bodyData(req);
   const s = await loadSettings();
   const date = ai.cleanDate(d.date) || P.todayKL();
-  const supplier = text(d.supplier, 120);
   const items = (Array.isArray(d.items) ? d.items : []).map((it) => {
     const name = text(it.name, 200);
     const qty = Number(it.qty);
@@ -235,9 +234,15 @@ router.post("/purchases", oneFile, wrap(async (req, res) => {
     return { name, partNo: text(it.partNo, 60), brand: text(it.brand, 60), qty: P.round2(qty), unitCost: P.round2(unitCost), markup, sell: P.round2(sell) };
   }).filter(Boolean);
   if (!items.length) throw bad("Add at least one part.");
+  const typed = text(d.supplier, 120);
+  if (!typed) throw bad("Choose the supplier.");
 
+  const [suppliers, existing] = await Promise.all([db.list("suppliers", { fields: ["Name"] }), db.list("purchases", { fields: ["Ref", "Supplier"] })]);
+  // Stock comes only from a supplier we already have: registered, or on an
+  // earlier receipt. The saved spelling is used, so each supplier's total stays whole.
+  const supplier = [...suppliers.map((r) => r.fields.Name), ...existing.map((r) => r.fields.Supplier)].map((n) => text(n, 120)).find((n) => n.toLowerCase() === typed.toLowerCase());
+  if (!supplier) throw bad(`"${typed}" is not registered yet. Register the supplier first, then save.`);
   const inbox = await WA.takeFromInbox(d.inboxId);
-  const existing = await db.list("purchases", { fields: ["Ref"] });
   const ref = P.nextNumber("PUR", existing.map((r) => r.fields.Ref), date);
   const total = Number(d.total) >= 0 && d.total !== "" && d.total !== null ? P.round2(d.total) : P.round2(items.reduce((t, i) => t + i.qty * i.unitCost, 0));
   const [purchase] = await db.create("purchases", [{
