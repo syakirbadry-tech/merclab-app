@@ -2980,7 +2980,7 @@
 
   // ---------- expenses ----------
 
-  function expenseDialog(x, file, ai, inboxItem) {
+  function expenseDialog(x, file, ai, inboxItem, onReceipt) {
     const d = x || { date: todayKL(), category: "", method: "Bank transfer" };
     const c = (v) => (ai && v != null && v !== "" ? "ai" : "");
     const m = modal(x?.id ? "Expense" : "Add expense", `<form id="exf" novalidate>
@@ -2993,10 +2993,45 @@
         <div class="full"><label for="ex_p">Paid to</label><input id="ex_p" class="${c(d.paidTo)}" name="paidTo" value="${esc(d.paidTo || "")}"></div>
         <div class="full"><label for="ex_n">Notes</label><input id="ex_n" name="notes" value="${esc(d.notes || "")}"></div></div>
       <p class="hint">Parts you buy for stock go in Parts &amp; stock (supplier receipt), not here. "Tools &amp; equipment" counts as an asset, and "Owner drawings" is money you take out; neither lowers profit.</p>
-      ${x?.receipt ? `<p><a href="${esc(x.receipt)}" target="_blank" rel="noopener">${icon("file")} View receipt</a></p>` : ""}
+      ${x?.id ? `<div class="ex-rc"><div id="exRc"></div>
+        <button type="button" class="btn alt block" id="exAttach"></button><input type="file" id="exAttachFile" accept="image/*,application/pdf" hidden></div>` : ""}
       ${inboxItem ? `<p>${icon("chat")} From WhatsApp · ${inboxFileLink(inboxItem)}</p>` : ""}
       <div class="btns"><button class="btn" type="submit">${icon("check")}Save</button></div></form>`);
     m.$("#exf").addEventListener("input", (e) => e.target.classList.remove("ai"));
+    if (x?.id) {
+      // A receipt is saved as soon as it is chosen; what is typed in the form stays as it is.
+      const attach = m.$("#exAttach"), pick = m.$("#exAttachFile"), save = m.$("#exf [type=submit]");
+      const drawReceipts = () => {
+        const n = d.receipts.length;
+        m.$("#exRc").innerHTML = d.receipts.map((r, i) => `<a href="${esc(r.url)}" target="_blank" rel="noopener">${icon("file")} View receipt${n > 1 ? ` ${i + 1}` : ""}</a>`).join("");
+        attach.innerHTML = `${icon("upload")}${n ? "Add another receipt" : "Attach receipt"}`;
+      };
+      drawReceipts();
+      attach.onclick = () => pick.click();
+      pick.onchange = async () => {
+        const chosen = pick.files[0];
+        pick.value = "";
+        if (!chosen) return;
+        attach.disabled = save.disabled = true;
+        attach.innerHTML = `<span class="spin"></span>Uploading…`;
+        try {
+          const f = await shrink(chosen, 2400);
+          if (f.size > 5 * 1024 * 1024) throw new Error("That file is over 5 MB. Use a smaller PDF, or a screenshot of the receipt.");
+          const fd = new FormData();
+          fd.append("file", f);
+          const { expense } = await api(`/expenses/${x.id}/receipt`, { method: "POST", form: fd });
+          d.receipts = expense.receipts;
+          const row = state.expenses.find((e) => e.id === x.id);
+          if (row) row.receipts = expense.receipts;
+          toast("Receipt added");
+          if (onReceipt) onReceipt();
+        } catch (err) {
+          toast(err.message, "err");
+        }
+        attach.disabled = save.disabled = false;
+        drawReceipts();
+      };
+    }
     m.$("#exf").onsubmit = async (e) => {
       e.preventDefault();
       const b = formObj(e.target);
@@ -3027,6 +3062,7 @@
     let per = q.get("p") || "m:" + todayKL().slice(0, 7);
     view.innerHTML = `${pageHead("Expenses", { sub: "Rent, bills, wages, tools: money spent running the workshop", acts: `<button class="btn alt" id="exAdd">${icon("edit")}Add by hand</button><label class="btn upload">${icon("upload")}Upload receipt<input type="file" id="exFile" accept="image/*,application/pdf"></label>` })}
       <div id="per"></div><div class="grid g3" style="margin-bottom:16px" id="exTiles"></div><div class="card flush" id="exT"></div>`;
+    const table = $("#exT");
     const draw = () => {
       $("#per").innerHTML = periodPicker("pp", per);
       bindPeriod("pp", (p) => { per = p; history.replaceState(null, "", `#/expenses?p=${p}`); draw(); });
@@ -3041,9 +3077,9 @@
         <div class="tile"><div class="lbl">${icon("parts")}Tools &amp; drawings</div><div class="val">${rm(sum(list.filter((x) => NOT_PNL.includes(x.category)), (x) => x.amount))}</div><div class="foot">not counted in profit</div></div>`;
       $("#exT").innerHTML = list.length
         ? `<div class="card-h" style="padding:14px 18px 0"><h2>${periodLabel(per)}</h2><div class="r"><button type="button" class="btn ghost sm" id="exCsv">${icon("file")}Excel</button></div></div><div class="tbl-wrap" style="margin-top:12px"><table class="tbl"><thead><tr><th>Date</th><th>What for</th><th class="d">Category</th><th class="d">Paid to</th><th class="num">Amount</th></tr></thead><tbody>
-          ${list.map((x) => `<tr class="tap" data-ex="${x.id}" tabindex="0"><td class="nowrap">${dmy(x.date)}</td><td class="strong">${esc(x.description)}${x.receipt ? ` <span class="sm">${icon("file")}</span>` : ""}<div class="sm">${esc(x.category)}</div></td><td class="d">${esc(x.category)}</td><td class="d">${esc(x.paidTo)}</td><td class="num">${rm(x.amount)}</td></tr>`).join("")}</tbody></table></div>`
+          ${list.map((x) => `<tr class="tap" data-ex="${x.id}" tabindex="0"><td class="nowrap">${dmy(x.date)}</td><td class="strong">${esc(x.description)}${x.receipts.length ? ` <span class="sm">${icon("file")}</span>` : ""}<div class="sm">${esc(x.category)}</div></td><td class="d">${esc(x.category)}</td><td class="d">${esc(x.paidTo)}</td><td class="num">${rm(x.amount)}</td></tr>`).join("")}</tbody></table></div>`
         : emptyBox("receipt", "No expenses in this period. Upload a receipt and AI fills it in.");
-      $$("#exT [data-ex]").forEach((el) => (el.onclick = () => expenseDialog(state.expenses.find((x) => x.id === el.dataset.ex))));
+      $$("#exT [data-ex]").forEach((el) => (el.onclick = () => expenseDialog(state.expenses.find((x) => x.id === el.dataset.ex), null, false, null, () => table.isConnected && draw())));
       const csv = $("#exCsv");
       if (csv) csv.onclick = () => downloadCsv(`expenses-${per.slice(2)}.csv`, [["Date", (x) => x.date], ["Description", (x) => x.description], ["Category", (x) => x.category], ["Paid to", (x) => x.paidTo], ["Method", (x) => x.method], ["Amount (RM)", (x) => x.amount.toFixed(2)]], list);
     };
