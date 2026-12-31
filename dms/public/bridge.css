@@ -465,3 +465,8 @@ a.sup-r:hover { background: var(--select-hover); }
   .sup-cols { grid-template-columns: minmax(0, 1fr); }
   .sup-d { display: none; }
 }
+
+/* Receipts of a saved expense */
+.ex-rc { margin: 12px 0; }
+.ex-rc a { display: flex; align-items: center; gap: 6px; min-height: 44px; }
+.ex-rc .btn .spin { border-color: currentColor; border-right-color: transparent; }

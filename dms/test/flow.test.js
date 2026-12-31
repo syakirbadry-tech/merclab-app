@@ -53,9 +53,9 @@ db.remove = async (t, ids) => { store[t] = store[t].filter((r) => !ids.includes(
 db.upload = async (key, id, file) => {
   uploads.push({ key, id, file });
   const att = { id: "att" + String(++seq).padStart(14, "0"), url: `https://files.test/${key}/${seq}.jpg`, thumbnails: { small: { url: "https://files.test/s.jpg" }, large: { url: "https://files.test/l.jpg" } } };
-  const field = { vehiclePhoto: "Photo", conditionPhotos: "Condition photos", jobPhotos: "Job photos" }[key];
+  const field = { vehiclePhoto: "Photo", conditionPhotos: "Condition photos", jobPhotos: "Job photos", expenseReceipt: "Receipt" }[key];
   if (field) {
-    const r = store[key === "jobPhotos" ? "quotes" : "vehicles"].find((x) => x.id === id);
+    const r = store[{ jobPhotos: "quotes", expenseReceipt: "expenses" }[key] || "vehicles"].find((x) => x.id === id);
     r.fields[field] = [...(r.fields[field] || []), att];
   }
   return { attachment: att };
@@ -1359,6 +1359,45 @@ test("insights: fast movers, buy-for-stock list, idle stock and needs by model",
   assert.equal(v.body.serviceStatus, "ok");
   const w = await call("GET", "/api/vehicles/WXY1");
   assert.equal(w.body.serviceStatus, "none");
+});
+
+// ================= expenses: a receipt for a saved expense =================
+
+test("expenses: attach a receipt after saving; earlier files and details are kept", async () => {
+  reset();
+  await login();
+  const { id } = (await call("POST", "/api/expenses", { data: { description: "Fuel", amount: "20", category: "Transport", date: "2026-12-31" } })).body.expense;
+  const list = async () => (await call("GET", "/api/expenses")).body.expenses;
+  assert.deepEqual((await list())[0].receipts, []);
+
+  const r1 = await call("POST", `/api/expenses/${id}/receipt`, { file: { type: "application/pdf", name: "fuel.pdf" } });
+  assert.equal(r1.status, 201);
+  assert.equal(r1.body.expense.receipts.length, 1);
+  assert.deepEqual([uploads.at(-1).key, uploads.at(-1).id, uploads.at(-1).file.filename, uploads.at(-1).file.contentType], ["expenseReceipt", id, "fuel.pdf", "application/pdf"]);
+  const r2 = await call("POST", `/api/expenses/${id}/receipt`, { file: { type: "image/jpeg" } });
+  assert.equal(r2.body.expense.receipts.length, 2);
+  assert.equal(r2.body.expense.receipts[0].url, r1.body.expense.receipts[0].url);
+  const all = await list();
+  assert.equal(all.length, 1); // no second expense
+  assert.equal(all[0].amount, 20);
+
+  assert.equal((await call("POST", `/api/expenses/${id}/receipt`, { data: {} })).status, 400);
+  assert.equal((await call("POST", `/api/expenses/${id}/receipt`, { file: { type: "text/html" } })).status, 400);
+  const big = await call("POST", `/api/expenses/${id}/receipt`, { file: { type: "application/pdf", content: "x".repeat(5 * 1024 * 1024 + 1) } });
+  assert.equal(big.status, 400);
+  assert.match(big.body.error, /5 MB/);
+  assert.equal((await call("POST", "/api/expenses/recZZZZZZZZZZZZZZ/receipt", { file: { type: "image/jpeg" } })).status, 404);
+  assert.equal((await call("POST", `/api/expenses/${id}/receipt`, { file: { type: "image/jpeg" }, noAuth: true })).status, 401);
+  assert.equal(uploads.length, 2);
+
+  const real = db.upload;
+  db.upload = async () => { throw new Error("down"); };
+  try {
+    const fail = await call("POST", `/api/expenses/${id}/receipt`, { file: { type: "image/jpeg" } });
+    assert.equal(fail.status, 502);
+    assert.match(fail.body.error, /did not upload/);
+  } finally { db.upload = real; }
+  assert.equal((await list())[0].receipts.length, 2);
 });
 
 // ================= expenses: reading a paid-out slip =================

@@ -23,10 +23,13 @@ const money = (v, label, { allowZero = false } = {}) => {
 const CATS = ["Rent", "Utilities", "Wages", "Workshop supplies", "Sublet (outside work)", "Parts for jobs (no stock)", "Tools & equipment (asset)", "Transport", "Marketing", "Phone & internet", "Bank fees", "Insurance & licences", "Owner drawings", "Other"];
 const ORDER = ["Ordered", "Arrived", "Fitted", "Cancelled"];
 
+// Airtable takes files up to 5 MB.
+const MAX_RECEIPT = 5 * 1024 * 1024;
+
 const expenseOut = (r) => {
   const f = r.fields;
-  const rc = Array.isArray(f.Receipt) && f.Receipt.length ? f.Receipt[f.Receipt.length - 1] : null;
-  return { id: r.id, description: f.Description || "", date: f.Date || "", category: sel(f.Category) || "Other", amount: f.Amount ?? 0, paidTo: f["Paid to"] || "", method: f.Method || "", notes: f.Notes || "", receipt: rc ? rc.url : null };
+  const receipts = (Array.isArray(f.Receipt) ? f.Receipt : []).map((a) => ({ url: a.url, name: a.filename || "" }));
+  return { id: r.id, description: f.Description || "", date: f.Date || "", category: sel(f.Category) || "Other", amount: f.Amount ?? 0, paidTo: f["Paid to"] || "", method: f.Method || "", notes: f.Notes || "", receipts };
 };
 function expenseFields(b, partial) {
   const fields = {};
@@ -154,6 +157,20 @@ function register(router, { wrap, oneFile, fileOf, bodyData, jobOut, newToken })
       }
     }
     res.status(201).json({ expense: expenseOut(row), fileSaved });
+  }));
+  // Add a receipt to a saved expense. Files already there are kept.
+  router.post("/expenses/:id/receipt", oneFile, wrap(async (req, res) => {
+    if (!isRec(req.params.id)) throw bad("Unknown record.");
+    const file = fileOf(req);
+    if (!file) throw bad("Please choose the receipt photo or PDF.");
+    if (req.file.size > MAX_RECEIPT) throw bad("That file is over 5 MB. Use a smaller PDF, or a screenshot of the receipt.");
+    await db.get("expenses", req.params.id);
+    try {
+      await db.upload("expenseReceipt", req.params.id, { filename: file.filename, contentType: file.mimeType, base64: file.base64 });
+    } catch {
+      throw bad("The receipt did not upload. Try again.", 502);
+    }
+    res.status(201).json({ expense: expenseOut(await db.get("expenses", req.params.id)) });
   }));
 
   // Credit notes

@@ -25,7 +25,7 @@ A dark menu on the left (on a phone: the Menu button and the bar at the bottom),
   - *Bookings:* a week calendar. "Car arrived: start estimate" opens a new estimate linked to the booking.
 - **Finance:**
   - *Money in:* receipts and who owes you.
-  - *Expenses:* upload a bill and AI fills it in; choose a category. "Tools & equipment" counts as an asset and "Owner drawings" as money taken out, so neither lowers profit.
+  - *Expenses:* upload a bill and AI fills it in; choose a category. To add a receipt later, open the saved expense and press "Attach receipt" (photo or PDF, up to 5 MB). "Tools & equipment" counts as an asset and "Owner drawings" as money taken out, so neither lowers profit.
   - *Credit notes:* made from an invoice's job page (CN-YYYY-#####). They lower what the customer owes, or record a refund. The customer gets a link to a printable credit note.
   - *Profit & Loss:* sales (parts, labour, sublet, less discounts and credit notes), parts cost (exact for parts picked from stock, estimated from the markup otherwise), gross profit, running costs and net profit for a month or year, plus a cash in/out view and Excel (CSV) exports for the accountant.
   - *Balance sheet:* cash and bank (opening balance plus money in minus money out), what customers owe, stock at cost, tools; supplier bills not paid and customer deposits; owner capital, drawings and profit kept. Set the opening cash, date and capital in Settings. It is built from the DMS records and is not audited.
